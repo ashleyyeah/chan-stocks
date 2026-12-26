@@ -1,0 +1,336 @@
+"use client";
+
+/**
+ * StockCharts CandleGlance-style responsive multi-ticker grid.
+ * Each card fetches Daily OHLCV (trailing 120 bars) plus the Chan summary in
+ * parallel, renders a compact Lightweight Charts v5 mini-chart (candles +
+ * EMA21/SMA50 + active Zhongshu ZD/ZG lines) and jumps into the Deep View
+ * on click.
+ */
+
+import { useEffect, useRef, useState } from "react";
+import {
+  CandlestickSeries,
+  ColorType,
+  createChart,
+  LineSeries,
+  LineStyle,
+  type IChartApi,
+  type ISeriesApi,
+  type Time,
+} from "lightweight-charts";
+import {
+  fetchChanStructure,
+  fetchOhlcv,
+  type OhlcvBar,
+  type RadarStatus,
+  type TickerAnalysis,
+  type TrendState,
+} from "@/lib/api";
+
+interface CandleGlanceGridProps {
+  symbols: string[];
+  onSelectSymbol: (symbol: string) => void;
+}
+
+// ---------- client-side MA helpers (mini cards skip the indicators API) ----
+
+function ema(values: number[], period: number): (number | null)[] {
+  const out: (number | null)[] = new Array(values.length).fill(null);
+  if (values.length < period) return out;
+  const k = 2 / (period + 1);
+  let seed = 0;
+  for (let i = 0; i < period; i++) seed += values[i];
+  let prev = seed / period;
+  out[period - 1] = prev;
+  for (let i = period; i < values.length; i++) {
+    prev = values[i] * k + prev * (1 - k);
+    out[i] = prev;
+  }
+  return out;
+}
+
+function sma(values: number[], period: number): (number | null)[] {
+  const out: (number | null)[] = new Array(values.length).fill(null);
+  if (values.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += values[i];
+  out[period - 1] = sum / period;
+  for (let i = period; i < values.length; i++) {
+    sum += values[i] - values[i - period];
+    out[i] = sum / period;
+  }
+  return out;
+}
+
+function toChartTime(value: string | number): Time {
+  return value as unknown as Time;
+}
+
+// ---------- badges ----------
+
+function radarBadgeClass(status: RadarStatus | undefined): string {
+  if (status === "Actionable Signal") return "badge up";
+  if (status === "Watchpoint Test") return "badge";
+  return "badge neutral";
+}
+
+const TREND_LABEL: Record<TrendState, string> = {
+  uptrend: "Uptrend",
+  zhongshu_chop: "Zhongshu Chop",
+  downtrend: "Downtrend",
+};
+
+const TREND_CLASS: Record<TrendState, string> = {
+  uptrend: "badge up",
+  zhongshu_chop: "badge neutral",
+  downtrend: "badge down",
+};
+
+// ---------- mini chart card ----------
+
+function GlanceCard({
+  symbol,
+  onSelectSymbol,
+}: {
+  symbol: string;
+  onSelectSymbol: (symbol: string) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const [bars, setBars] = useState<OhlcvBar[] | null>(null);
+  const [analysis, setAnalysis] = useState<TickerAnalysis | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Data fetch: Daily OHLCV + Chan summary in parallel.
+  useEffect(() => {
+    let cancelled = false;
+    setBars(null);
+    setAnalysis(null);
+    setError(null);
+
+    const load = async () => {
+      try {
+        const [ohlcvRes, chanRes] = await Promise.all([
+          fetchOhlcv(symbol, { timeframe: "1Day", limit: 120 }),
+          fetchChanStructure(symbol),
+        ]);
+        if (cancelled) return;
+        setBars(ohlcvRes.bars);
+        setAnalysis(chanRes);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "fetch failed");
+        }
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol]);
+
+  // Mini chart: candles + EMA21/SMA50 + Zhongshu ZD/ZG price lines.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !bars) return;
+
+    const chart = createChart(el, {
+      width: el.clientWidth || 260,
+      height: 150,
+      layout: {
+        background: { type: ColorType.Solid, color: "#ffffff" },
+        textColor: "#64748b",
+        fontSize: 9,
+      },
+      grid: {
+        vertLines: { visible: false },
+        horzLines: { color: "#f1f5f9" },
+      },
+      rightPriceScale: { borderColor: "#e2e8f0" },
+      timeScale: { borderColor: "#e2e8f0", fixLeftEdge: true, fixRightEdge: true },
+      handleScroll: false,
+      handleScale: false,
+    });
+    chartRef.current = chart;
+
+    const candle = chart.addSeries(CandlestickSeries, {
+      upColor: "#ffffff",
+      borderUpColor: "#111827",
+      wickUpColor: "#111827",
+      downColor: "#b91c1c",
+      borderDownColor: "#b91c1c",
+      wickDownColor: "#b91c1c",
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    const candleData = bars.flatMap((b) =>
+      b.open == null || b.high == null || b.low == null || b.close == null
+        ? []
+        : [
+            {
+              time: toChartTime(b.time),
+              open: b.open,
+              high: b.high,
+              low: b.low,
+              close: b.close,
+            },
+          ],
+    );
+    candle.setData(candleData);
+
+    // Client-side EMA21 / SMA50 over closes.
+    const closes = bars
+      .map((b) => b.close)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    const emaVals = ema(closes, 21);
+    const smaVals = sma(closes, 50);
+
+    let closeIdx = 0;
+    const emaLine: { time: Time; value: number }[] = [];
+    const smaLine: { time: Time; value: number }[] = [];
+    for (const b of bars) {
+      if (b.close == null || !Number.isFinite(b.close)) continue;
+      const t = toChartTime(b.time);
+      const e = emaVals[closeIdx];
+      const s = smaVals[closeIdx];
+      if (e != null) emaLine.push({ time: t, value: e });
+      if (s != null) smaLine.push({ time: t, value: s });
+      closeIdx++;
+    }
+
+    chart.addSeries(LineSeries, {
+      color: "#c026d3",
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    }).setData(emaLine);
+    chart.addSeries(LineSeries, {
+      color: "#2563eb",
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    }).setData(smaLine);
+
+    // Active daily Zhongshu boundaries.
+    const zs = analysis?.daily_chan.active_zhongshu ?? null;
+    if (zs) {
+      for (const [price, title] of [
+        [zs.zg, "ZG"],
+        [zs.zd, "ZD"],
+      ] as const) {
+        candle.createPriceLine({
+          price,
+          color: "#2563eb",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: false,
+          title,
+        });
+      }
+    }
+
+    chart.timeScale().fitContent();
+
+    const observer = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w && chartRef.current) {
+        chartRef.current.applyOptions({ width: Math.max(160, Math.floor(w)) });
+      }
+    });
+    observer.observe(el);
+
+    return () => {
+      observer.disconnect();
+      chartRef.current = null;
+      chart.remove();
+    };
+  }, [bars, analysis]);
+
+  const latestClose =
+    bars && bars.length > 0 ? bars[bars.length - 1]?.close ?? null : null;
+  const radar = analysis?.directive.radar_status;
+  const trend = analysis?.daily_chan.trend_state;
+  const zs = analysis?.daily_chan.active_zhongshu ?? null;
+
+  return (
+    <div
+      className="card"
+      style={{ cursor: "pointer", padding: 10 }}
+      onClick={() => onSelectSymbol(symbol)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") onSelectSymbol(symbol);
+      }}
+    >
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+        <strong style={{ fontSize: 13 }}>{symbol}</strong>
+        {latestClose != null ? (
+          <span className="mono" style={{ fontSize: 12 }}>
+            {latestClose.toFixed(2)}
+          </span>
+        ) : null}
+      </div>
+
+      <div ref={containerRef} style={{ width: "100%", height: 150 }} />
+
+      <div className="row" style={{ marginTop: 6, gap: 6 }}>
+        {error ? (
+          <span className="muted" style={{ fontSize: 11 }}>
+            {error}
+          </span>
+        ) : !bars ? (
+          <span className="muted" style={{ fontSize: 11 }}>
+            Loading…
+          </span>
+        ) : (
+          <>
+            {radar ? <span className={radarBadgeClass(radar)}>{radar}</span> : null}
+            {trend ? (
+              <span className={TREND_CLASS[trend]}>{TREND_LABEL[trend]}</span>
+            ) : null}
+            {zs ? (
+              <span className="muted mono" style={{ fontSize: 10 }}>
+                ZD {zs.zd.toFixed(1)} – ZG {zs.zg.toFixed(1)}
+              </span>
+            ) : null}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------- grid ----------
+
+export default function CandleGlanceGrid({
+  symbols,
+  onSelectSymbol,
+}: CandleGlanceGridProps) {
+  if (symbols.length === 0) {
+    return (
+      <div className="card">
+        <p className="muted">
+          No symbols in the active ChartList. Add tickers via “+ New / Edit
+          ChartList” above.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+        gap: 12,
+      }}
+    >
+      {symbols.map((sym) => (
+        <GlanceCard key={sym} symbol={sym} onSelectSymbol={onSelectSymbol} />
+      ))}
+    </div>
+  );
+}

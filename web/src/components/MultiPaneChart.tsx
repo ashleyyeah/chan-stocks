@@ -1,0 +1,519 @@
+"use client";
+
+/**
+ * Multi-pane TradingView Lightweight Charts v5 chart for a single symbol:
+ *  - Pane 0: candles (StockCharts hollow/solid style) + EMA/SMA overlays +
+ *    VolumeProfilePrimitive + Zhongshu / Watchpoint price lines.
+ *  - Panes 1-6: synchronized indicator sub-panes (PMO, MACD, RSI, CCI,
+ *    Slow Stochastic, StochRSI) created via the native v5 `paneIndex` API.
+ */
+
+import { useEffect, useMemo, useRef } from "react";
+import {
+  CandlestickSeries,
+  ColorType,
+  createChart,
+  HistogramSeries,
+  LineSeries,
+  LineStyle,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type Time,
+} from "lightweight-charts";
+import type {
+  ChanTimeframeAnalysis,
+  IndicatorPoint,
+  OhlcvBar,
+  PivotLevels,
+  Timeframe,
+} from "@/lib/api";
+import { VolumeProfilePrimitive } from "@/lib/volumeProfilePrimitive";
+
+interface MultiPaneChartProps {
+  symbol: string;
+  timeframe: Timeframe;
+  bars: OhlcvBar[];
+  series: IndicatorPoint[];
+  chan: ChanTimeframeAnalysis | null;
+  pivots: PivotLevels | null;
+  height?: number;
+}
+
+type NumericIndicatorKey = Exclude<keyof IndicatorPoint, "time">;
+
+interface ChartRefs {
+  chart: IChartApi;
+  candle: ISeriesApi<"Candlestick">;
+  ema21: ISeriesApi<"Line">;
+  sma50: ISeriesApi<"Line">;
+  sma120: ISeriesApi<"Line">;
+  sma200: ISeriesApi<"Line">;
+  pmo: ISeriesApi<"Line">;
+  pmoSignal: ISeriesApi<"Line">;
+  macdHist: ISeriesApi<"Histogram">;
+  macd: ISeriesApi<"Line">;
+  macdSignal: ISeriesApi<"Line">;
+  rsi: ISeriesApi<"Line">;
+  cci: ISeriesApi<"Line">;
+  stochK: ISeriesApi<"Line">;
+  stochD: ISeriesApi<"Line">;
+  stochRsi: ISeriesApi<"Line">;
+  vp: VolumeProfilePrimitive;
+}
+
+function toChartTime(value: string | number): Time {
+  return value as unknown as Time;
+}
+
+function extractLineData(
+  points: IndicatorPoint[],
+  key: NumericIndicatorKey,
+): { time: Time; value: number }[] {
+  const out: { time: Time; value: number }[] = [];
+  for (const p of points) {
+    const v = p[key];
+    if (v == null || !Number.isFinite(v)) continue;
+    out.push({ time: toChartTime(p.time), value: v });
+  }
+  return out;
+}
+
+const MA_LINE_OPTS = { priceLineVisible: false, lastValueVisible: false } as const;
+
+export default function MultiPaneChart({
+  symbol,
+  timeframe,
+  bars,
+  series,
+  chan,
+  pivots,
+  height = 640,
+}: MultiPaneChartProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const refsRef = useRef<ChartRefs | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+
+  // ---------- chart creation (mount once) ----------
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const chart = createChart(el, {
+      width: el.clientWidth || 800,
+      height,
+      layout: {
+        background: { type: ColorType.Solid, color: "#ffffff" },
+        textColor: "#334155",
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: "#f1f5f9" },
+        horzLines: { color: "#f1f5f9" },
+      },
+      rightPriceScale: {
+        borderColor: "#cbd5e1",
+        scaleMargins: { top: 0.08, bottom: 0.08 },
+      },
+      timeScale: {
+        borderColor: "#cbd5e1",
+        timeVisible: timeframe === "1Hour",
+        rightOffset: 4,
+        barSpacing: 8,
+      },
+      crosshair: {
+        vertLine: { color: "#94a3b8", width: 1, style: LineStyle.Dashed },
+        horzLine: { color: "#94a3b8", width: 1, style: LineStyle.Dashed },
+      },
+      handleScale: { axisPressedMouseMove: { time: true, price: false } },
+    });
+
+    // --- Pane 0: candles + moving averages ---
+    const candle = chart.addSeries(
+      CandlestickSeries,
+      {
+        upColor: "#ffffff",
+        borderUpColor: "#111827",
+        wickUpColor: "#111827",
+        downColor: "#b91c1c",
+        borderDownColor: "#b91c1c",
+        wickDownColor: "#b91c1c",
+        borderVisible: true,
+        priceLineVisible: false,
+      },
+      0,
+    );
+
+    const ema21 = chart.addSeries(
+      LineSeries,
+      { color: "#c026d3", lineWidth: 1, ...MA_LINE_OPTS },
+      0,
+    );
+    const sma50 = chart.addSeries(
+      LineSeries,
+      { color: "#2563eb", lineWidth: 1, ...MA_LINE_OPTS },
+      0,
+    );
+    const sma120 = chart.addSeries(
+      LineSeries,
+      { color: "#15803d", lineWidth: 1, ...MA_LINE_OPTS },
+      0,
+    );
+    const sma200 = chart.addSeries(
+      LineSeries,
+      { color: "#d97706", lineWidth: 1, ...MA_LINE_OPTS },
+      0,
+    );
+
+    // Volume profile attached to the candlestick series.
+    const vp = new VolumeProfilePrimitive(24);
+    candle.attachPrimitive(vp);
+
+    // --- Pane 1: PMO(35,20,10) ---
+    const pmo = chart.addSeries(
+      LineSeries,
+      { color: "#0f172a", lineWidth: 1, ...MA_LINE_OPTS },
+      1,
+    );
+    const pmoSignal = chart.addSeries(
+      LineSeries,
+      { color: "#b91c1c", lineWidth: 1, ...MA_LINE_OPTS },
+      1,
+    );
+
+    // --- Pane 2: MACD(12,26,9) ---
+    const macdHist = chart.addSeries(
+      HistogramSeries,
+      {
+        color: "#0d9488", // teal default; per-bar slate override set with data
+        priceLineVisible: false,
+        lastValueVisible: false,
+      },
+      2,
+    );
+    const macd = chart.addSeries(
+      LineSeries,
+      { color: "#2563eb", lineWidth: 1, ...MA_LINE_OPTS },
+      2,
+    );
+    const macdSignal = chart.addSeries(
+      LineSeries,
+      { color: "#d97706", lineWidth: 1, ...MA_LINE_OPTS },
+      2,
+    );
+
+    // --- Pane 3: RSI(14) with 30/70 references ---
+    const rsi = chart.addSeries(
+      LineSeries,
+      { color: "#334155", lineWidth: 1, ...MA_LINE_OPTS },
+      3,
+    );
+    rsi.createPriceLine({
+      price: 70,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "70",
+    });
+    rsi.createPriceLine({
+      price: 30,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "30",
+    });
+
+    // --- Pane 4: CCI(20) with -100/+100 references ---
+    const cci = chart.addSeries(
+      LineSeries,
+      { color: "#334155", lineWidth: 1, ...MA_LINE_OPTS },
+      4,
+    );
+    cci.createPriceLine({
+      price: 100,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "+100",
+    });
+    cci.createPriceLine({
+      price: -100,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "-100",
+    });
+
+    // --- Pane 5: Slow Stochastic(14,3) ---
+    const stochK = chart.addSeries(
+      LineSeries,
+      { color: "#2563eb", lineWidth: 1, ...MA_LINE_OPTS },
+      5,
+    );
+    const stochD = chart.addSeries(
+      LineSeries,
+      { color: "#d97706", lineWidth: 1, ...MA_LINE_OPTS },
+      5,
+    );
+
+    // --- Pane 6: StochRSI(14) with 0.2/0.8 references ---
+    const stochRsi = chart.addSeries(
+      LineSeries,
+      { color: "#334155", lineWidth: 1, ...MA_LINE_OPTS },
+      6,
+    );
+    stochRsi.createPriceLine({
+      price: 0.8,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "0.8",
+    });
+    stochRsi.createPriceLine({
+      price: 0.2,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "0.2",
+    });
+
+    // Give the main pane most of the vertical space; sub-panes share the rest.
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(4.5);
+    for (let i = 1; i < panes.length; i++) {
+      panes[i]?.setStretchFactor(1);
+    }
+
+    // Keep the volume profile synced with the visible logical range.
+    chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (range) vp.setVisibleRange(range.from, range.to);
+    });
+
+    refsRef.current = {
+      chart,
+      candle,
+      ema21,
+      sma50,
+      sma120,
+      sma200,
+      pmo,
+      pmoSignal,
+      macdHist,
+      macd,
+      macdSignal,
+      rsi,
+      cci,
+      stochK,
+      stochD,
+      stochRsi,
+      vp,
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width && refsRef.current) {
+        refsRef.current.chart.applyOptions({
+          width: Math.max(200, Math.floor(width)),
+        });
+      }
+    });
+    observer.observe(el);
+
+    return () => {
+      observer.disconnect();
+      priceLinesRef.current = [];
+      refsRef.current = null;
+      chart.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---------- height updates ----------
+  useEffect(() => {
+    refsRef.current?.chart.applyOptions({ height });
+  }, [height]);
+
+  // ---------- candle + volume profile data ----------
+  useEffect(() => {
+    const refs = refsRef.current;
+    if (!refs) return;
+
+    const candleData: {
+      time: Time;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+    }[] = [];
+    for (const b of bars) {
+      if (
+        b.open == null ||
+        b.high == null ||
+        b.low == null ||
+        b.close == null
+      ) {
+        continue;
+      }
+      candleData.push({
+        time: toChartTime(b.time),
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      });
+    }
+
+    refs.candle.setData(candleData);
+    refs.vp.setData(bars.filter((b) => b.volume != null && b.volume > 0));
+
+    refs.chart.timeScale().fitContent();
+    const range = refs.chart.timeScale().getVisibleLogicalRange();
+    if (range) {
+      refs.vp.setVisibleRange(range.from, range.to);
+    }
+  }, [bars]);
+
+  // ---------- indicator line data ----------
+  useEffect(() => {
+    const refs = refsRef.current;
+    if (!refs) return;
+
+    refs.ema21.setData(extractLineData(series, "ema_21"));
+    refs.sma50.setData(extractLineData(series, "sma_50"));
+    refs.sma120.setData(extractLineData(series, "sma_120"));
+    refs.sma200.setData(extractLineData(series, "sma_200"));
+
+    refs.pmo.setData(extractLineData(series, "pmo"));
+    refs.pmoSignal.setData(extractLineData(series, "pmo_signal"));
+
+    const histData: { time: Time; value: number; color: string }[] = [];
+    for (const p of series) {
+      const v = p.macd_hist;
+      if (v == null || !Number.isFinite(v)) continue;
+      histData.push({
+        time: toChartTime(p.time),
+        value: v,
+        color: v >= 0 ? "#0d9488" : "#64748b",
+      });
+    }
+    refs.macdHist.setData(histData);
+    refs.macd.setData(extractLineData(series, "macd"));
+    refs.macdSignal.setData(extractLineData(series, "macd_signal"));
+
+    refs.rsi.setData(extractLineData(series, "rsi_14"));
+    refs.cci.setData(extractLineData(series, "cci_20"));
+
+    refs.stochK.setData(extractLineData(series, "slow_stoch_k"));
+    refs.stochD.setData(extractLineData(series, "slow_stoch_d"));
+    refs.stochRsi.setData(extractLineData(series, "stoch_rsi_14"));
+  }, [series]);
+
+  // ---------- Zhongshu & Watchpoint price lines ----------
+  useEffect(() => {
+    const refs = refsRef.current;
+    if (!refs) return;
+
+    for (const line of priceLinesRef.current) {
+      refs.candle.removePriceLine(line);
+    }
+    priceLinesRef.current = [];
+
+    const add = (
+      price: number,
+      color: string,
+      lineStyle: LineStyle,
+      title: string,
+    ) => {
+      if (!Number.isFinite(price)) return;
+      priceLinesRef.current.push(
+        refs.candle.createPriceLine({
+          price,
+          color,
+          lineWidth: 1,
+          lineStyle,
+          axisLabelVisible: true,
+          title,
+        }),
+      );
+    };
+
+    const zs = chan?.active_zhongshu ?? null;
+    if (zs) {
+      add(zs.zg, "#2563eb", LineStyle.Dashed, `ZG ${zs.index}`);
+      add(zs.zd, "#2563eb", LineStyle.Dashed, `ZD ${zs.index}`);
+      if (Math.abs(zs.gg - zs.zg) > 1e-9) {
+        add(zs.gg, "#93c5fd", LineStyle.Dotted, "GG");
+      }
+      if (Math.abs(zs.dd - zs.zd) > 1e-9) {
+        add(zs.dd, "#93c5fd", LineStyle.Dotted, "DD");
+      }
+    }
+
+    if (pivots?.breakdown_level != null) {
+      add(pivots.breakdown_level, "#ea580c", LineStyle.Dashed, "Watchpoint");
+    }
+  }, [chan, pivots]);
+
+  // ---------- legend strip ----------
+  const legend = useMemo(() => {
+    const lastBar = bars.length > 0 ? bars[bars.length - 1] : null;
+    let close: number | null = null;
+    if (lastBar && lastBar.close != null) close = lastBar.close;
+
+    const lastOf = (key: NumericIndicatorKey): number | null => {
+      for (let i = series.length - 1; i >= 0; i--) {
+        const v = series[i][key];
+        if (v != null && Number.isFinite(v)) return v;
+      }
+      return null;
+    };
+
+    const fmt = (v: number | null, digits = 2): string =>
+      v == null ? "—" : v.toFixed(digits);
+
+    return {
+      close: fmt(close),
+      ema21: fmt(lastOf("ema_21")),
+      sma50: fmt(lastOf("sma_50")),
+      sma120: fmt(lastOf("sma_120")),
+      sma200: fmt(lastOf("sma_200")),
+    };
+  }, [bars, series]);
+
+  const tfLabel =
+    timeframe === "1Week" ? "W" : timeframe === "1Day" ? "D" : "1H";
+
+  return (
+    <div>
+      <div
+        className="row"
+        style={{
+          fontSize: 12,
+          gap: 12,
+          padding: "4px 2px 8px",
+          flexWrap: "wrap",
+        }}
+      >
+        <strong style={{ fontSize: 14 }}>{symbol}</strong>
+        <span className="badge neutral">{tfLabel}</span>
+        <span className="mono">Close {legend.close}</span>
+        <span className="mono" style={{ color: "#c026d3" }}>
+          EMA21 {legend.ema21}
+        </span>
+        <span className="mono" style={{ color: "#2563eb" }}>
+          SMA50 {legend.sma50}
+        </span>
+        <span className="mono" style={{ color: "#15803d" }}>
+          SMA120 {legend.sma120}
+        </span>
+        <span className="mono" style={{ color: "#d97706" }}>
+          SMA200 {legend.sma200}
+        </span>
+      </div>
+      <div
+        ref={containerRef}
+        style={{ width: "100%", height, border: "1px solid #e2e8f0", borderRadius: 6 }}
+      />
+    </div>
+  );
+}

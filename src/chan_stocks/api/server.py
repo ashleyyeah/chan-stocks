@@ -1,0 +1,347 @@
+"""FastAPI backend: OHLCV, indicator series, Chan analysis, morning report, and ChartLists."""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+from typing import Literal
+
+import pandas as pd
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from chan_stocks.config import (
+    AppConfig,
+    EnvSettings,
+    load_app_config,
+    load_env_settings,
+)
+from chan_stocks.data import (
+    MarketDataProvider,
+    MarketDataStore,
+    append_live_bar_in_memory,
+    build_data_provider,
+    resample_daily_to_weekly,
+)
+from chan_stocks.data.chartlists import ChartList, ChartListStore
+from chan_stocks.indicators import compute_all_indicators, extract_indicator_snapshot
+from chan_stocks.models import AssetClass
+from chan_stocks.pipeline import analyze_ticker, run_morning_report
+
+logger = logging.getLogger(__name__)
+
+Timeframe = Literal["1Week", "1Day", "1Hour"]
+
+
+class ReportRequest(BaseModel):
+    sync: bool = False
+    llm_provider: str = "template"
+    generate_charts_for: Literal["alerts_only", "all", "none"] = "none"
+
+
+class ChartListUpsert(BaseModel):
+    name: str
+    symbols: list[str] = Field(default_factory=list)
+    description: str = ""
+
+
+def _clean_float(val: object) -> float | None:
+    """Return None for NaN/None/inf, else a float rounded to 4 decimals."""
+    if val is None:
+        return None
+    try:
+        fval = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(fval) or math.isinf(fval):
+        return None
+    return round(fval, 4)
+
+
+def _bar_time(ts: pd.Timestamp, timeframe: str) -> str | int:
+    """TradingView Lightweight Charts v5 time format per timeframe."""
+    if timeframe in ("1Day", "1Week"):
+        return ts.strftime("%Y-%m-%d")
+    return int(pd.Timestamp(ts).timestamp())
+
+
+def create_app(
+    config: AppConfig | None = None,
+    env: EnvSettings | None = None,
+    store: MarketDataStore | None = None,
+    provider: MarketDataProvider | None = None,
+    auto_sync: bool = True,
+) -> FastAPI:
+    """Build the Chan-Stocks FastAPI application with injected dependencies."""
+    config = config or load_app_config()
+    env = env or load_env_settings()
+    store = store or MarketDataStore(config.data.db_path)
+    chartlist_store = ChartListStore(store.db_path)
+
+    # Keep an injected provider (tests stay fully offline); otherwise build the
+    # configured one so on-demand sync works for `chan-stocks serve`.
+    active_provider: MarketDataProvider | None = (
+        provider if provider is not None else build_data_provider(env)
+    )
+
+    # Per-symbol sync locks so concurrent requests for the same new ticker only
+    # trigger a single on-demand sync.
+    _sync_locks: dict[str, threading.Lock] = {}
+    _locks_guard = threading.Lock()
+
+    def _get_sync_lock(symbol: str) -> threading.Lock:
+        with _locks_guard:
+            lock = _sync_locks.get(symbol)
+            if lock is None:
+                lock = threading.Lock()
+                _sync_locks[symbol] = lock
+            return lock
+
+    def _ensure_synced(
+        symbol: str,
+        source_tf: Timeframe,
+        force: bool = False,
+    ) -> pd.DataFrame:
+        """Load cached bars, syncing on demand when the ticker is new to SQLite."""
+        sym = symbol.upper()
+        df = store.load_bars(sym, source_tf)
+        if not force and not df.empty:
+            return df
+        if not auto_sync and not force:
+            return df
+
+        lock = _get_sync_lock(sym)
+        with lock:
+            # Re-check: a concurrent request may have finished syncing already.
+            df = store.load_bars(sym, source_tf)
+            if force or df.empty:
+                try:
+                    store.sync_symbol(
+                        sym,
+                        active_provider,
+                        daily_history_years=config.data.daily_history_years,
+                        hourly_history_days=config.data.hourly_history_days,
+                    )
+                except Exception as exc:  # noqa: BLE001 - sync failures must not crash the API
+                    logger.warning("On-demand sync failed for %s (%s): %s", sym, source_tf, exc)
+            return store.load_bars(sym, source_tf)
+
+    app = FastAPI(title="Chan-Stocks API", version="0.1.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def _load_tf_df(
+        symbol: str,
+        timeframe: Timeframe,
+        include_live: bool,
+    ) -> tuple[pd.DataFrame, bool]:
+        """Load bars for a timeframe; optionally overlay an in-memory live bar.
+
+        Returns ``(df, has_live_bar)``. Raises 404 when no bars are available.
+        """
+        source_tf: Timeframe = "1Hour" if timeframe == "1Hour" else "1Day"
+        df = _ensure_synced(symbol, source_tf)
+
+        has_live_bar = False
+        if include_live and active_provider is not None and source_tf == "1Day":
+            try:
+                live_bar = active_provider.fetch_live_bar(symbol)
+            except Exception:  # noqa: BLE001 - live quote failures must not break the API
+                live_bar = None
+            df, has_live_bar = append_live_bar_in_memory(df, live_bar)
+
+        if timeframe == "1Week":
+            df = resample_daily_to_weekly(df)
+
+        if df.empty:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No bars available for {symbol.upper()} ({timeframe}).",
+            )
+        return df, has_live_bar
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {"status": "ok", "version": "0.1.0"}
+
+    @app.get("/api/ohlcv/{symbol}")
+    def ohlcv(
+        symbol: str,
+        timeframe: Timeframe = "1Day",
+        limit: int = 252,
+        include_live: bool = False,
+    ) -> dict:
+        df, has_live_bar = _load_tf_df(symbol, timeframe, include_live)
+        tail = df.tail(max(1, limit))
+        bars = [
+            {
+                "time": _bar_time(ts, timeframe),
+                "open": _clean_float(row["open"]),
+                "high": _clean_float(row["high"]),
+                "low": _clean_float(row["low"]),
+                "close": _clean_float(row["close"]),
+                "volume": _clean_float(row["volume"]),
+            }
+            for ts, row in tail.iterrows()
+        ]
+        return {
+            "symbol": symbol.upper(),
+            "timeframe": timeframe,
+            "has_live_bar": has_live_bar,
+            "bars": bars,
+        }
+
+    @app.get("/api/indicators/{symbol}")
+    def indicators(
+        symbol: str,
+        timeframe: Timeframe = "1Day",
+        limit: int = 252,
+        bins: int = 24,
+    ) -> dict:
+        df, _ = _load_tf_df(symbol, timeframe, include_live=False)
+        ind_df = compute_all_indicators(df)
+        snap = extract_indicator_snapshot(
+            ind_df,
+            volume_profile_bins=bins,
+            visible_bars=limit,
+        )
+
+        tail = ind_df.tail(max(1, limit))
+        series_fields = [
+            "ema_21",
+            "sma_50",
+            "sma_120",
+            "sma_200",
+            "rsi_14",
+            "cci_20",
+            "pmo",
+            "pmo_signal",
+            "pmo_diff",
+            "slow_stoch_k",
+            "slow_stoch_d",
+            "stoch_rsi_14",
+            "macd",
+            "macd_signal",
+            "macd_hist",
+        ]
+        series = []
+        for ts, row in tail.iterrows():
+            point: dict = {"time": _bar_time(ts, timeframe)}
+            for field in series_fields:
+                point[field] = _clean_float(row.get(field))
+            series.append(point)
+
+        return {
+            "symbol": symbol.upper(),
+            "timeframe": timeframe,
+            "snapshot": snap.model_dump(),
+            "series": series,
+        }
+
+    @app.get("/api/chan/{symbol}")
+    def chan(
+        symbol: str,
+        asset_class: AssetClass | None = None,
+        include_live: bool = False,
+    ) -> dict:
+        sym = symbol.upper()
+        daily_df = _ensure_synced(sym, "1Day")
+        if daily_df.empty:
+            raise HTTPException(status_code=404, detail=f"No daily bars for {sym}.")
+
+        resolved_class: AssetClass | None = asset_class
+        if resolved_class is None:
+            for item in config.watchlist:
+                if item.symbol.upper() == sym:
+                    resolved_class = item.asset_class
+                    break
+        if resolved_class is None:
+            resolved_class = "individual_stock"
+
+        ticker_config = config.model_copy(deep=True)
+        ticker_config.data.include_live_bar = include_live
+
+        analysis = analyze_ticker(
+            sym,
+            resolved_class,
+            store,
+            active_provider,
+            ticker_config,
+            generate_chart=False,
+        )
+        return analysis.model_dump()
+
+    @app.post("/api/sync/{symbol}")
+    def sync_symbol(symbol: str) -> dict:
+        """Force an on-demand sync of a ticker into SQLite."""
+        sym = symbol.upper()
+        _ensure_synced(sym, "1Day", force=True)
+        daily_df = store.load_bars(sym, "1Day")
+        if daily_df.empty:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No bars available for {sym} after sync.",
+            )
+        return {
+            "symbol": sym,
+            "daily_bars": len(daily_df),
+            "hourly_bars": len(store.load_bars(sym, "1Hour")),
+        }
+
+    @app.post("/api/report")
+    def report(body: ReportRequest | None = None) -> dict:
+        req = body or ReportRequest()
+
+        report_config = config.model_copy(deep=True)
+        report_config.reporting.generate_charts_for = req.generate_charts_for
+
+        report_env = env.model_copy(update={"llm_provider": req.llm_provider})
+
+        result = run_morning_report(
+            report_config,
+            report_env,
+            sync=req.sync,
+            provider=provider,
+            store=store,
+        )
+        payload = result["payload"]
+        return {
+            "provider_used": result["provider_used"],
+            "report_path": str(result["report_path"]),
+            "html_path": str(result["html_path"]),
+            "json_path": str(result["json_path"]),
+            "markdown": result["markdown"],
+            "payload": payload.model_dump(),
+        }
+
+    @app.get("/api/chartlists")
+    def list_chartlists() -> dict:
+        chartlist_store.ensure_default_chartlist(
+            [item.symbol for item in config.watchlist]
+        )
+        return {"chartlists": [c.model_dump() for c in chartlist_store.list_chartlists()]}
+
+    @app.post("/api/chartlists")
+    def upsert_chartlist(body: ChartListUpsert) -> dict:
+        saved = chartlist_store.save_chartlist(
+            body.name,
+            body.symbols,
+            description=body.description,
+        )
+        return saved.model_dump()
+
+    @app.delete("/api/chartlists/{name}")
+    def delete_chartlist(name: str) -> dict:
+        deleted = chartlist_store.delete_chartlist(name)
+        return {"deleted": deleted}
+
+    return app
+
+
+app = create_app()

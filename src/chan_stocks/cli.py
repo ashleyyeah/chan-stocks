@@ -1,0 +1,318 @@
+"""Command-line interface for the Chan-Stocks morning report pipeline."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from chan_stocks.config import load_app_config, load_env_settings
+from chan_stocks.data import MarketDataStore, build_data_provider
+from chan_stocks.mcp_server import run_mcp_server
+from chan_stocks.models import AssetClass
+from chan_stocks.pipeline import analyze_ticker, run_morning_report
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="chan-stocks",
+        description="AI-assisted technical analysis & Chan Theory Morning Report pipeline.",
+    )
+    parser.add_argument(
+        "--config",
+        default=None,
+        metavar="PATH",
+        help="Path to a YAML config file (default: config.yaml / config.example.yaml if present).",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # --- run: full morning report ---
+    run_parser = subparsers.add_parser(
+        "run",
+        help="Run the full morning report for the configured watchlist.",
+    )
+    run_parser.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="Skip SQLite data sync; analyze cached bars only.",
+    )
+    run_parser.add_argument(
+        "--no-live",
+        action="store_true",
+        help="Disable the in-memory live (unfinished) bar overlay.",
+    )
+    run_parser.add_argument(
+        "--charts",
+        choices=["alerts_only", "all", "none"],
+        default=None,
+        help="Override chart generation policy (default: config value).",
+    )
+    run_parser.add_argument(
+        "--llm",
+        choices=["auto", "openai", "anthropic", "gemini", "template"],
+        default=None,
+        help="Override the LLM provider used for report synthesis.",
+    )
+    run_parser.add_argument(
+        "--print",
+        action="store_true",
+        help="Print the Markdown report to stdout.",
+    )
+
+    # --- serve: FastAPI backend ---
+    serve_parser = subparsers.add_parser(
+        "serve",
+        help="Start the FastAPI backend server (REST API for the UI).",
+    )
+    serve_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host (default: 127.0.0.1).",
+    )
+    serve_parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Bind port (default: 8000).",
+    )
+    serve_parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Enable auto-reload for development.",
+    )
+
+    # --- mcp: local MCP server ---
+    mcp_parser = subparsers.add_parser(
+        "mcp",
+        help="Start the local MCP server exposing analysis tools.",
+    )
+    mcp_parser.add_argument(
+        "--transport",
+        choices=["stdio", "sse", "streamable-http"],
+        default="stdio",
+        help="MCP transport (default: stdio).",
+    )
+
+    # --- sync: refresh SQLite caches ---
+    sync_parser = subparsers.add_parser(
+        "sync",
+        help="Sync 1Day/1Hour bars for watchlist symbols into SQLite.",
+    )
+    sync_parser.add_argument(
+        "--symbols",
+        nargs="+",
+        metavar="SYMBOL",
+        default=None,
+        help="Symbols to sync (default: all watchlist symbols).",
+    )
+
+    # --- analyze: single ticker ---
+    analyze_parser = subparsers.add_parser(
+        "analyze",
+        help="Analyze a single symbol and print a summary or JSON.",
+    )
+    analyze_parser.add_argument("symbol", metavar="SYMBOL", help="Ticker symbol to analyze.")
+    analyze_parser.add_argument(
+        "--asset-class",
+        choices=["core_etf", "individual_stock", "cash_etf"],
+        default=None,
+        help="Asset class override (default: watchlist entry, else individual_stock).",
+    )
+    analyze_parser.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="Skip SQLite data sync for this symbol.",
+    )
+    analyze_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Print the full analysis as JSON.",
+    )
+    analyze_parser.add_argument(
+        "--chart",
+        action="store_true",
+        help="Force chart PNG generation for this symbol.",
+    )
+
+    return parser
+
+
+def _cmd_run(args: argparse.Namespace, config_path: str | None) -> int:
+    config = load_app_config(config_path)
+    env = load_env_settings()
+
+    if args.no_live:
+        config.data.include_live_bar = False
+    if args.charts is not None:
+        config.reporting.generate_charts_for = args.charts
+    if args.llm is not None:
+        env = env.model_copy(update={"llm_provider": args.llm})
+
+    result = run_morning_report(config, env, sync=not args.no_sync)
+
+    if args.print:
+        print(result["markdown"])
+    print(f"Report saved to: {result['report_path']}")
+    print(f"HTML report:     {result['html_path']}")
+    print(f"JSON snapshot:   {result['json_path']}")
+    print(f"Report provider: {result['provider_used']}")
+    return 0
+
+
+def _cmd_sync(args: argparse.Namespace, config_path: str | None) -> int:
+    config = load_app_config(config_path)
+    env = load_env_settings()
+
+    store = MarketDataStore(config.data.db_path)
+    provider = build_data_provider(env)
+
+    if args.symbols:
+        symbols = [s.upper() for s in args.symbols]
+    else:
+        symbols = [item.symbol for item in config.watchlist]
+
+    for symbol in symbols:
+        counts = store.sync_symbol(
+            symbol,
+            provider,
+            daily_history_years=config.data.daily_history_years,
+            hourly_history_days=config.data.hourly_history_days,
+        )
+        print(
+            f"{symbol}: {counts.get('1Day', 0)} daily bars, "
+            f"{counts.get('1Hour', 0)} hourly bars upserted"
+        )
+    return 0
+
+
+def _cmd_analyze(args: argparse.Namespace, config_path: str | None) -> int:
+    config = load_app_config(config_path)
+    env = load_env_settings()
+
+    symbol = args.symbol.upper()
+
+    if args.asset_class is not None:
+        asset_class: AssetClass = args.asset_class
+    else:
+        watchlist_entry = next(
+            (item for item in config.watchlist if item.symbol.upper() == symbol),
+            None,
+        )
+        asset_class = watchlist_entry.asset_class if watchlist_entry else "individual_stock"
+
+    store = MarketDataStore(config.data.db_path)
+    provider = build_data_provider(env)
+
+    if not args.no_sync:
+        counts = store.sync_symbol(
+            symbol,
+            provider,
+            daily_history_years=config.data.daily_history_years,
+            hourly_history_days=config.data.hourly_history_days,
+        )
+        print(
+            f"Synced {symbol}: {counts.get('1Day', 0)} daily bars, "
+            f"{counts.get('1Hour', 0)} hourly bars upserted"
+        )
+
+    analysis = analyze_ticker(
+        symbol,
+        asset_class,
+        store,
+        provider,
+        config,
+        generate_chart=True if args.chart else None,
+    )
+
+    if args.as_json:
+        print(analysis.model_dump_json(indent=2))
+        return 0
+
+    # Concise human-readable summary.
+    print(f"\n=== {analysis.symbol} [{analysis.asset_class}] as of {analysis.as_of} ===")
+    if analysis.has_live_bar:
+        print("(live in-memory bar applied)")
+    daily = analysis.daily_indicators
+    weekly = analysis.weekly_indicators
+    print(
+        f"Close: {daily.close:.2f} | Weekly close: {weekly.close:.2f} | "
+        f"RSI(14): {daily.rsi_14 if daily.rsi_14 is not None else 'n/a'}"
+    )
+    print(f"Weekly trend: {analysis.weekly_chan.trend_state} | Daily trend: {analysis.daily_chan.trend_state}")
+    print(f"Interval nesting: {analysis.interval_nesting.summary}")
+    if analysis.weekly_chan.latest_signal:
+        sig = analysis.weekly_chan.latest_signal
+        print(f"Weekly latest signal: {sig.label} @ {sig.timestamp} ({sig.price:.2f})")
+    if analysis.daily_chan.latest_signal:
+        sig = analysis.daily_chan.latest_signal
+        print(f"Daily latest signal: {sig.label} @ {sig.timestamp} ({sig.price:.2f})")
+    pivots = analysis.pivots
+    pivot_parts = [
+        f"invalidation={pivots.invalidation_level}",
+        f"breakdown={pivots.breakdown_level}",
+        f"expansion={pivots.zhongshu_expansion_level}",
+        f"daily_poc={pivots.daily_poc}",
+    ]
+    print(f"Pivots: {', '.join(pivot_parts)}")
+    directive = analysis.directive
+    print(f"Radar status: {directive.radar_status} ({directive.macro_regime})")
+    print(f"Strategy action: {directive.strategy_action}")
+    if analysis.chart_path:
+        print(f"Chart: {analysis.chart_path}")
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace, config_path: str | None) -> int:
+    import uvicorn
+
+    from chan_stocks.api import create_app
+
+    if args.reload:
+        # Import-string form so the reloader can watch the source tree.
+        uvicorn.run(
+            "chan_stocks.api.server:app",
+            host=args.host,
+            port=args.port,
+            reload=True,
+        )
+    else:
+        config = load_app_config(config_path)
+        env = load_env_settings()
+        uvicorn.run(create_app(config, env), host=args.host, port=args.port)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point (chan-stocks = chan_stocks.cli:main)."""
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        if args.command == "run":
+            return _cmd_run(args, args.config)
+        if args.command == "sync":
+            return _cmd_sync(args, args.config)
+        if args.command == "analyze":
+            return _cmd_analyze(args, args.config)
+        if args.command == "serve":
+            return _cmd_serve(args, args.config)
+        if args.command == "mcp":
+            run_mcp_server(config_path=args.config, transport=args.transport)
+            return 0
+    except KeyboardInterrupt:
+        print("Interrupted.", file=sys.stderr)
+        return 130
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: report cleanly, non-zero exit
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    parser.error(f"Unknown command: {args.command}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

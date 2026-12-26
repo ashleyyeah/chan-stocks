@@ -1,0 +1,428 @@
+"use client";
+
+/**
+ * Main dashboard: ChartList toolbar, view-mode toggle (Single-Ticker Deep
+ * View vs CandleGlance Grid), timeframe/live-bar controls, and the responsive
+ * chart + analysis split.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import AnalysisSidebar from "@/components/AnalysisSidebar";
+import CandleGlanceGrid from "@/components/CandleGlanceGrid";
+import MultiPaneChart from "@/components/MultiPaneChart";
+import {
+  deleteChartList,
+  fetchChanStructure,
+  fetchChartLists,
+  fetchIndicators,
+  fetchOhlcv,
+  saveChartList,
+  type ChartList,
+  type IndicatorsResponse,
+  type OhlcvResponse,
+  type TickerAnalysis,
+  type Timeframe,
+} from "@/lib/api";
+
+type ViewMode = "deep" | "grid";
+
+const TIMEFRAME_TABS: { key: Timeframe; label: string }[] = [
+  { key: "1Week", label: "W" },
+  { key: "1Day", label: "D" },
+  { key: "1Hour", label: "1H" },
+];
+
+interface DeepData {
+  ohlcv: OhlcvResponse;
+  indicators: IndicatorsResponse;
+  analysis: TickerAnalysis;
+}
+
+export default function HomePage() {
+  // ---------- chartlists ----------
+  const [chartLists, setChartLists] = useState<ChartList[]>([]);
+  const [listsLoading, setListsLoading] = useState(true);
+  const [listsError, setListsError] = useState<string | null>(null);
+  const [activeListName, setActiveListName] = useState<string | null>(null);
+
+  // ---------- view / selection state ----------
+  const [viewMode, setViewMode] = useState<ViewMode>("deep");
+  const [symbol, setSymbol] = useState<string | null>(null);
+  const [timeframe, setTimeframe] = useState<Timeframe>("1Day");
+  const [includeLive, setIncludeLive] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  // ---------- deep-view data ----------
+  const [deepData, setDeepData] = useState<DeepData | null>(null);
+  const [deepLoading, setDeepLoading] = useState(false);
+  const [deepError, setDeepError] = useState<string | null>(null);
+
+  // ---------- chartlist editor ----------
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorName, setEditorName] = useState("");
+  const [editorDescription, setEditorDescription] = useState("");
+  const [editorSymbols, setEditorSymbols] = useState("");
+  const [editorBusy, setEditorBusy] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+
+  const loadChartLists = useCallback(async (selectName?: string) => {
+    setListsLoading(true);
+    setListsError(null);
+    try {
+      const res = await fetchChartLists();
+      setChartLists(res.chartlists);
+      setActiveListName((prev) => {
+        if (selectName) return selectName;
+        if (prev && res.chartlists.some((l) => l.name === prev)) return prev;
+        return res.chartlists[0]?.name ?? null;
+      });
+    } catch (err) {
+      setListsError(err instanceof Error ? err.message : "failed to load chartlists");
+    } finally {
+      setListsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadChartLists();
+  }, [loadChartLists]);
+
+  const activeList = useMemo(
+    () => chartLists.find((l) => l.name === activeListName) ?? null,
+    [chartLists, activeListName],
+  );
+  const symbols = activeList?.symbols ?? [];
+
+  // Keep the selected symbol inside the active list.
+  useEffect(() => {
+    if (symbols.length === 0) {
+      setSymbol(null);
+      return;
+    }
+    setSymbol((prev) => (prev && symbols.includes(prev) ? prev : symbols[0]));
+  }, [symbols]);
+
+  // ---------- deep-view fetch ----------
+  useEffect(() => {
+    if (viewMode !== "deep" || !symbol) {
+      setDeepData(null);
+      return;
+    }
+    let cancelled = false;
+    setDeepLoading(true);
+    setDeepError(null);
+
+    const load = async () => {
+      try {
+        const [ohlcv, indicators, analysis] = await Promise.all([
+          fetchOhlcv(symbol, { timeframe, limit: 400, includeLive }),
+          fetchIndicators(symbol, { timeframe, limit: 400 }),
+          fetchChanStructure(symbol, { includeLive }),
+        ]);
+        if (cancelled) return;
+        setDeepData({ ohlcv, indicators, analysis });
+      } catch (err) {
+        if (!cancelled) {
+          setDeepData(null);
+          setDeepError(err instanceof Error ? err.message : "fetch failed");
+        }
+      } finally {
+        if (!cancelled) setDeepLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, timeframe, includeLive, refreshNonce, viewMode]);
+
+  // ---------- chartlist editor actions ----------
+  const openEditor = () => {
+    setEditorName(activeList?.name ?? "");
+    setEditorDescription(activeList?.description ?? "");
+    setEditorSymbols(symbols.join(", "));
+    setEditorError(null);
+    setEditorOpen(true);
+  };
+
+  const onSaveChartList = async () => {
+    const name = editorName.trim();
+    const parsed = editorSymbols
+      .split(/[,;\s]+/)
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    if (!name) {
+      setEditorError("ChartList name is required.");
+      return;
+    }
+    setEditorBusy(true);
+    setEditorError(null);
+    try {
+      await saveChartList({ name, description: editorDescription, symbols: parsed });
+      setEditorOpen(false);
+      await loadChartLists(name);
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : "save failed");
+    } finally {
+      setEditorBusy(false);
+    }
+  };
+
+  const onDeleteChartList = async () => {
+    if (!activeListName) return;
+    setEditorBusy(true);
+    setEditorError(null);
+    try {
+      await deleteChartList(activeListName);
+      setActiveListName(null);
+      await loadChartLists();
+      setEditorOpen(false);
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : "delete failed");
+    } finally {
+      setEditorBusy(false);
+    }
+  };
+
+  // ---------- derived chart props ----------
+  const chanForChart = useMemo(() => {
+    if (!deepData) return null;
+    if (timeframe === "1Week") return deepData.analysis.weekly_chan;
+    return deepData.analysis.daily_chan;
+  }, [deepData, timeframe]);
+
+  const offlineHint = (
+    <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+      Is the FastAPI backend running? Start it with{" "}
+      <code className="mono">uv run chan-stocks serve</code>.
+    </p>
+  );
+
+  return (
+    <div className="stack" style={{ gap: 16 }}>
+      {/* ================= toolbar ================= */}
+      <div className="card" style={{ padding: 12 }}>
+        <div className="row" style={{ gap: 10 }}>
+          <select
+            className="input"
+            value={activeListName ?? ""}
+            onChange={(e) => {
+              setActiveListName(e.target.value || null);
+              setEditorOpen(false);
+            }}
+            disabled={listsLoading}
+          >
+            {chartLists.length === 0 && <option value="">— no chartlists —</option>}
+            {chartLists.map((l) => (
+              <option key={l.name} value={l.name}>
+                {l.name} ({l.symbols.length})
+              </option>
+            ))}
+          </select>
+
+          <button className="btn" onClick={openEditor}>
+            {editorOpen ? "Close Editor" : "+ New / Edit ChartList"}
+          </button>
+
+          <span className="header-spacer" />
+
+          {/* view mode toggle */}
+          <div className="row" style={{ gap: 4 }}>
+            <button
+              className={viewMode === "deep" ? "btn primary" : "btn"}
+              onClick={() => setViewMode("deep")}
+            >
+              Single-Ticker Deep View
+            </button>
+            <button
+              className={viewMode === "grid" ? "btn primary" : "btn"}
+              onClick={() => setViewMode("grid")}
+            >
+              CandleGlance Grid View
+            </button>
+          </div>
+        </div>
+
+        {/* quick ticker pills */}
+        {symbols.length > 0 && (
+          <div className="row" style={{ marginTop: 10, gap: 6 }}>
+            {symbols.map((sym) => (
+              <button
+                key={sym}
+                className={sym === symbol && viewMode === "deep" ? "btn primary" : "btn"}
+                style={{ padding: "3px 10px", fontSize: 12 }}
+                onClick={() => {
+                  setSymbol(sym);
+                  setViewMode("deep");
+                }}
+              >
+                {sym}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* deep-view controls */}
+        {viewMode === "deep" && (
+          <div className="row" style={{ marginTop: 10, gap: 10 }}>
+            <div className="tab-bar" style={{ marginBottom: 0, borderBottom: "none" }}>
+              {TIMEFRAME_TABS.map((tf) => (
+                <button
+                  key={tf.key}
+                  className={
+                    timeframe === tf.key ? "tab-button active" : "tab-button"
+                  }
+                  onClick={() => setTimeframe(tf.key)}
+                >
+                  {tf.label}
+                </button>
+              ))}
+            </div>
+            <label className="row" style={{ fontSize: 12, gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={includeLive}
+                onChange={(e) => setIncludeLive(e.target.checked)}
+              />
+              Live Bar
+            </label>
+            <button
+              className="btn"
+              onClick={() => setRefreshNonce((n) => n + 1)}
+              disabled={deepLoading}
+            >
+              {deepLoading ? "Refreshing…" : "Refresh"}
+            </button>
+          </div>
+        )}
+
+        {/* inline chartlist editor */}
+        {editorOpen && (
+          <div
+            style={{
+              marginTop: 12,
+              borderTop: "1px solid #e2e8f0",
+              paddingTop: 12,
+            }}
+            className="stack"
+          >
+            <div className="row" style={{ gap: 8 }}>
+              <input
+                className="input"
+                placeholder="ChartList name"
+                value={editorName}
+                onChange={(e) => setEditorName(e.target.value)}
+                style={{ width: 200 }}
+              />
+              <input
+                className="input"
+                placeholder="Description (optional)"
+                value={editorDescription}
+                onChange={(e) => setEditorDescription(e.target.value)}
+                style={{ flex: 1, minWidth: 180 }}
+              />
+            </div>
+            <input
+              className="input"
+              placeholder="Symbols, comma separated (e.g. SPY, QQQ, AAPL)"
+              value={editorSymbols}
+              onChange={(e) => setEditorSymbols(e.target.value)}
+            />
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                className="btn primary"
+                onClick={onSaveChartList}
+                disabled={editorBusy}
+              >
+                {editorBusy ? "Saving…" : "Save ChartList"}
+              </button>
+              {activeListName && (
+                <button
+                  className="btn"
+                  onClick={onDeleteChartList}
+                  disabled={editorBusy}
+                >
+                  Delete “{activeListName}”
+                </button>
+              )}
+            </div>
+            {editorError && (
+              <p style={{ color: "#b91c1c", fontSize: 12 }}>{editorError}</p>
+            )}
+          </div>
+        )}
+
+        {(listsError || deepError) && (
+          <div
+            style={{
+              marginTop: 10,
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              borderRadius: 6,
+              padding: "8px 12px",
+              fontSize: 13,
+            }}
+          >
+            <strong style={{ color: "#b91c1c" }}>Backend unreachable.</strong>{" "}
+            {listsError ?? deepError}
+            {offlineHint}
+          </div>
+        )}
+      </div>
+
+      {/* ================= main layout ================= */}
+      {viewMode === "grid" ? (
+        <CandleGlanceGrid
+          symbols={symbols}
+          onSelectSymbol={(sym) => {
+            setSymbol(sym);
+            setViewMode("deep");
+          }}
+        />
+      ) : !symbol ? (
+        <div className="card">
+          <p className="muted">
+            {listsLoading
+              ? "Loading chartlists…"
+              : "No symbols available. Create a ChartList to get started."}
+          </p>
+        </div>
+      ) : deepLoading && !deepData ? (
+        <div className="card">
+          <p className="muted">Loading {symbol}…</p>
+        </div>
+      ) : deepData ? (
+        <div
+          style={{
+            display: "flex",
+            gap: 16,
+            flexWrap: "wrap",
+            alignItems: "flex-start",
+          }}
+        >
+          <div className="card" style={{ flex: "1 1 640px", minWidth: 0 }}>
+            <MultiPaneChart
+              symbol={symbol}
+              timeframe={timeframe}
+              bars={deepData.ohlcv.bars}
+              series={deepData.indicators.series}
+              chan={chanForChart}
+              pivots={deepData.analysis.pivots}
+              height={640}
+            />
+          </div>
+          <div style={{ flex: "1 1 320px", minWidth: 300, maxWidth: "100%" }}>
+            <AnalysisSidebar analysis={deepData.analysis} />
+          </div>
+        </div>
+      ) : deepError ? (
+        <div className="card">
+          <p style={{ color: "#b91c1c", fontSize: 13 }}>
+            Failed to load data for {symbol}.
+          </p>
+          {offlineHint}
+        </div>
+      ) : null}
+    </div>
+  );
+}

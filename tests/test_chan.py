@@ -1,0 +1,353 @@
+"""Tests for the deterministic Chan Theory structure engine."""
+
+from __future__ import annotations
+
+import pandas as pd
+
+from chan_stocks.chan import (
+    analyze_chan_structure,
+    build_strokes,
+    classify_chan_signals,
+    detect_divergences,
+    detect_fractals,
+    detect_zhongshus,
+    evaluate_interval_nesting,
+    merge_klines,
+)
+from chan_stocks.models import (
+    ChanSignal,
+    ChanTimeframeAnalysis,
+    Fractal,
+    IndicatorSnapshot,
+    Stroke,
+    Zhongshu,
+)
+
+
+def _df_from_hl(highs: list[float], lows: list[float]) -> pd.DataFrame:
+    idx = pd.date_range("2024-01-02", periods=len(highs), freq="B", tz="UTC")
+    closes = [(h + l) / 2.0 for h, l in zip(highs, lows)]
+    return pd.DataFrame(
+        {"open": closes, "high": highs, "low": lows, "close": closes, "volume": [1000.0] * len(highs)},
+        index=idx,
+    )
+
+
+def test_merge_klines_up_and_down_inclusion() -> None:
+    # Up trend: bar 0 (10, 8), bar 1 (12, 9) -> up; bar 2 (11.5, 9.5) inside bar 1 -> max high=12, max low=9.5
+    df_up = _df_from_hl([10.0, 12.0, 11.5], [8.0, 9.0, 9.5])
+    merged_up = merge_klines(df_up)
+    assert len(merged_up) == 2
+    assert merged_up[1].high == 12.0
+    assert merged_up[1].low == 9.5
+
+    # Down trend: bar 0 (12, 10), bar 1 (10, 8) -> down; bar 2 (9.5, 8.5) inside bar 1 -> min high=9.5, min low=8
+    df_down = _df_from_hl([12.0, 10.0, 9.5], [10.0, 8.0, 8.5])
+    merged_down = merge_klines(df_down)
+    assert len(merged_down) == 2
+    assert merged_down[1].high == 9.5
+    assert merged_down[1].low == 8.0
+
+
+def test_detect_fractals_top_and_bottom() -> None:
+    # Clear top at idx 1, clear bottom at idx 3
+    df = _df_from_hl([10, 12, 11, 9, 11], [8, 10, 9, 7, 9])
+    merged = merge_klines(df)
+    fractals = detect_fractals(merged)
+    kinds = [f.kind for f in fractals]
+    assert "top" in kinds
+    assert "bottom" in kinds
+
+
+def test_zhongshu_divergence_and_signals_on_crafted_strokes() -> None:
+    # Downward entering stroke -> 3-stroke Zhongshu [ZD=100, ZG=110] -> leaving down stroke below ZD with weaker MACD -> Buy 1,
+    # then bounce up, then pullback holding higher low -> Buy 2.
+    strokes = [
+        Stroke(index=0, direction="down", start_timestamp="2024-01-01", end_timestamp="2024-01-10",
+               start_raw_index=0, end_raw_index=10, start_price=130, end_price=100, high=130, low=100, macd_area=20.0, macd_peak=3.0),
+        Stroke(index=1, direction="up", start_timestamp="2024-01-10", end_timestamp="2024-01-20",
+               start_raw_index=10, end_raw_index=20, start_price=100, end_price=112, high=112, low=100, macd_area=8.0, macd_peak=1.2),
+        Stroke(index=2, direction="down", start_timestamp="2024-01-20", end_timestamp="2024-01-30",
+               start_raw_index=20, end_raw_index=30, start_price=112, end_price=101, high=112, low=101, macd_area=7.0, macd_peak=1.0),
+        Stroke(index=3, direction="up", start_timestamp="2024-01-30", end_timestamp="2024-02-10",
+               start_raw_index=30, end_raw_index=40, start_price=101, end_price=110, high=110, low=101, macd_area=6.0, macd_peak=0.9),
+        Stroke(index=4, direction="down", start_timestamp="2024-02-10", end_timestamp="2024-02-20",
+               start_raw_index=40, end_raw_index=50, start_price=110, end_price=92, high=110, low=92, macd_area=10.0, macd_peak=1.5),
+        Stroke(index=5, direction="up", start_timestamp="2024-02-20", end_timestamp="2024-03-01",
+               start_raw_index=50, end_raw_index=60, start_price=92, end_price=99, high=99, low=92, macd_area=5.0, macd_peak=0.8),
+        Stroke(index=6, direction="down", start_timestamp="2024-03-01", end_timestamp="2024-03-10",
+               start_raw_index=60, end_raw_index=70, start_price=99, end_price=95, high=99, low=95, macd_area=3.0, macd_peak=0.5),
+        Stroke(index=7, direction="up", start_timestamp="2024-03-10", end_timestamp="2024-03-20",
+               start_raw_index=70, end_raw_index=80, start_price=95, end_price=103, high=103, low=95, macd_area=9.0, macd_peak=1.3),
+    ]
+
+    zss = detect_zhongshus(strokes)
+    assert len(zss) == 2
+    assert zss[0].zg == 110.0
+    assert zss[0].zd == 101.0
+
+    divs = detect_divergences(strokes, zss)
+    assert any(d.kind == "bottom_divergence" for d in divs)
+
+    signals = classify_chan_signals(strokes, zss, divs)
+    sig_types = {s.signal_type for s in signals}
+    assert "buy_1" in sig_types
+    assert "buy_2" in sig_types
+    assert "sell_3" in sig_types
+    assert "zhongshu_expansion" in sig_types
+
+
+def test_full_chan_analysis_on_oscillating_series(oscillating_daily_df: pd.DataFrame) -> None:
+    chan = analyze_chan_structure(oscillating_daily_df, "1Day")
+    assert chan.merged_bar_count > 0
+    assert chan.fractal_count > 10
+    assert chan.stroke_count >= 5
+    assert chan.active_zhongshu is not None
+    assert chan.active_zhongshu.zg > chan.active_zhongshu.zd
+
+
+def test_interval_nesting_strict_weekly_sell3_vs_v_bottom() -> None:
+    weekly_zs = Zhongshu(
+        index=0, start_timestamp="2024-01-01", end_timestamp="2024-06-01",
+        start_stroke_index=0, end_stroke_index=2, zg=520.0, zd=480.0, gg=530.0, dd=475.0, stroke_count=3,
+    )
+    weekly_chan = ChanTimeframeAnalysis(
+        timeframe="1Week", merged_bar_count=100, fractal_count=20, stroke_count=6,
+        active_zhongshu=weekly_zs, recent_zhongshus=[weekly_zs],
+        latest_signal=ChanSignal(
+            signal_type="sell_3", label="Sell 3 (三卖)", timestamp="2024-07-01",
+            price=470.0, stroke_index=5, zhongshu_index=0, details="Below ZD",
+        ),
+        trend_state="downtrend", price_vs_zhongshu="below_zd",
+    )
+    w_snap = IndicatorSnapshot(timestamp="2024-07-05", close=465.0, sma_50=490.0, sma_120=460.0, sma_200=420.0)
+    d_snap = IndicatorSnapshot(timestamp="2024-07-05", close=465.0)
+
+    # Case 1: Daily retest failed (sell_3) -> strict Weekly 3rd Sell CONFIRMED
+    daily_failed = ChanTimeframeAnalysis(
+        timeframe="1Day", merged_bar_count=200, fractal_count=40, stroke_count=10,
+        latest_signal=ChanSignal(
+            signal_type="sell_3", label="Sell 3 (三卖)", timestamp="2024-07-04",
+            price=472.0, stroke_index=9, details="Daily retest failed",
+        ),
+        trend_state="downtrend", price_vs_zhongshu="below_zd",
+    )
+    res_confirmed = evaluate_interval_nesting(weekly_chan, daily_failed, w_snap, d_snap)
+    assert res_confirmed.strict_weekly_sell3_confirmed is True
+    assert any("120W SMA" in s for s in res_confirmed.near_weekly_key_smas)
+
+    # Case 2: V-bottom recovery (Daily uptrend / buy_2) -> strict Weekly 3rd Sell NOT confirmed
+    daily_vbottom = ChanTimeframeAnalysis(
+        timeframe="1Day", merged_bar_count=200, fractal_count=40, stroke_count=10,
+        latest_signal=ChanSignal(
+            signal_type="buy_2", label="Buy 2 (二买)", timestamp="2024-07-04",
+            price=462.0, stroke_index=9, details="V-bottom higher low",
+        ),
+        trend_state="uptrend", price_vs_zhongshu="above_zg",
+    )
+    res_vbottom = evaluate_interval_nesting(weekly_chan, daily_vbottom, w_snap, d_snap)
+    assert res_vbottom.strict_weekly_sell3_confirmed is False
+
+
+def test_inward_fuzzy_boundary_allows_small_spike_into_zg_and_zd() -> None:
+    # Core Zhongshu formed by strokes 1..3: ZD=700, ZG=750 (height=50).
+    # Stroke 4 breaks up to 780, stroke 5 pulls back with a tiny -0.5% spike into ZG (746.25 vs 750),
+    # showing support right at ZG.
+    strokes = [
+        Stroke(index=0, direction="up", start_timestamp="2026-03-30", end_timestamp="2026-06-02",
+               start_raw_index=0, end_raw_index=20, start_price=620, end_price=754, high=754, low=620),
+        Stroke(index=1, direction="down", start_timestamp="2026-06-02", end_timestamp="2026-06-26",
+               start_raw_index=20, end_raw_index=35, start_price=754, end_price=695, high=754, low=695),
+        Stroke(index=2, direction="up", start_timestamp="2026-06-26", end_timestamp="2026-07-15",
+               start_raw_index=35, end_raw_index=48, start_price=695, end_price=750, high=750, low=695),
+        Stroke(index=3, direction="down", start_timestamp="2026-07-15", end_timestamp="2026-07-29",
+               start_raw_index=48, end_raw_index=58, start_price=750, end_price=700, high=750, low=700),
+        Stroke(index=4, direction="up", start_timestamp="2026-07-29", end_timestamp="2026-08-05",
+               start_raw_index=58, end_raw_index=63, start_price=700, end_price=780, high=780, low=700),
+        Stroke(index=5, direction="down", start_timestamp="2026-08-05", end_timestamp="2026-08-20",
+               start_raw_index=63, end_raw_index=74, start_price=780, end_price=746.25, high=780, low=746.25),
+        Stroke(index=6, direction="up", start_timestamp="2026-08-20", end_timestamp="2026-08-28",
+               start_raw_index=74, end_raw_index=80, start_price=746.25, end_price=790, high=790, low=746.25),
+    ]
+
+    # Strict 0% tolerance treats the -0.5% spike (746.25 <= 750) as re-entering and extending the box (no Buy 3).
+    strict_zss = detect_zhongshus(strokes, overlap_tolerance_pct=0.0, merge_overlapping=False)
+    assert len(strict_zss) == 1
+    assert strict_zss[0].end_stroke_index == 5
+    strict_sigs = classify_chan_signals(strokes, strict_zss, [], overlap_tolerance_pct=0.0)
+    assert not any(s.signal_type == "buy_3" for s in strict_sigs)
+
+    # 1.0% inward fuzzy boundary allows the tiny -0.5% spike into ZG (746.25 >= 750 - 7.5 = 742.5)
+    # to confirm support at ZG -> closes box at stroke 3 and fires Buy 3 on stroke 5!
+    fuzzy_zss = detect_zhongshus(strokes, overlap_tolerance_pct=0.01, merge_overlapping=False)
+    assert len(fuzzy_zss) == 1
+    assert fuzzy_zss[0].end_stroke_index == 3
+    fuzzy_sigs = classify_chan_signals(strokes, fuzzy_zss, [], overlap_tolerance_pct=0.01)
+    assert any(s.signal_type == "buy_3" and s.stroke_index == 5 for s in fuzzy_sigs)
+
+
+def test_inward_fuzzy_buy2_allows_small_stop_hunt_spike() -> None:
+    from chan_stocks.models import DivergenceSignal
+
+    strokes = [
+        Stroke(index=0, direction="down", start_timestamp="2026-01-01", end_timestamp="2026-01-10",
+               start_raw_index=0, end_raw_index=10, start_price=120, end_price=100.0, high=120, low=100.0, macd_area=10.0, macd_peak=2.0),
+        Stroke(index=1, direction="up", start_timestamp="2026-01-10", end_timestamp="2026-01-20",
+               start_raw_index=10, end_raw_index=20, start_price=100.0, end_price=110.0, high=110.0, low=100.0),
+        Stroke(index=2, direction="down", start_timestamp="2026-01-20", end_timestamp="2026-01-30",
+               start_raw_index=20, end_raw_index=30, start_price=110.0, end_price=99.5, high=110.0, low=99.5),
+    ]
+    div = DivergenceSignal(
+        kind="bottom_divergence", timestamp="2026-01-10", price=100.0,
+        entering_stroke_index=0, leaving_stroke_index=0,
+        entering_macd_area=20.0, leaving_macd_area=10.0,
+        entering_macd_peak=4.0, leaving_macd_peak=2.0, area_ratio=0.5, peak_ratio=0.5,
+    )
+
+    # Strict 0% rejects Buy 2 on a -0.5% spike to 99.5 below Buy 1 (100.0).
+    strict_sigs = classify_chan_signals(strokes, [], [div], overlap_tolerance_pct=0.0)
+    assert not any(s.signal_type == "buy_2" for s in strict_sigs)
+
+    # 1.0% threshold accepts the -0.5% spike (99.5 >= 99.0) as holding Buy 1 support -> Buy 2!
+    fuzzy_sigs = classify_chan_signals(strokes, [], [div], overlap_tolerance_pct=0.01)
+    assert any(s.signal_type == "buy_2" and s.stroke_index == 2 for s in fuzzy_sigs)
+
+
+def test_merge_overlapping_zhongshus_merges_near_cores_only() -> None:
+    from chan_stocks.chan.engine import _merge_overlapping_zhongshus
+
+    # Two Zhongshus whose cores sit 0.85% apart -> should merge into one box.
+    zs_a = Zhongshu(
+        index=0, start_timestamp="2026-06-02", end_timestamp="2026-07-29",
+        start_stroke_index=10, end_stroke_index=12, zg=751.26, zd=724.93, gg=754.11, dd=712.48, stroke_count=3,
+    )
+    zs_b = Zhongshu(
+        index=1, start_timestamp="2026-08-05", end_timestamp="2026-10-06",
+        start_stroke_index=14, end_stroke_index=17, zg=770.87, zd=757.68, gg=779.08, dd=745.31, stroke_count=4,
+    )
+    merged = _merge_overlapping_zhongshus([zs_a, zs_b], overlap_tolerance_pct=0.015)
+    assert len(merged) == 1
+    assert merged[0].index == 0
+    assert merged[0].zd == 724.93
+    assert merged[0].zg == 770.87
+    assert merged[0].dd == 712.48
+    assert merged[0].gg == 779.08
+    assert merged[0].stroke_count == 8
+
+    # Two distinct multi-year tiers (cores > 18% apart) must NOT merge even if DD/GG overlap.
+    tier_low = Zhongshu(
+        index=0, start_timestamp="2023-09-29", end_timestamp="2025-04-11",
+        start_stroke_index=1, end_stroke_index=5, zg=421.78, zd=379.89, gg=459.35, dd=301.79, stroke_count=5,
+    )
+    tier_high = Zhongshu(
+        index=1, start_timestamp="2025-08-01", end_timestamp="2026-04-03",
+        start_stroke_index=7, end_stroke_index=10, zg=548.14, zd=499.95, gg=548.95, dd=354.16, stroke_count=4,
+    )
+    distinct = _merge_overlapping_zhongshus([tier_low, tier_high], overlap_tolerance_pct=0.015)
+    assert len(distinct) == 2
+    assert distinct[0].index == 0
+    assert distinct[1].index == 1
+
+
+def test_consolidation_divergence_preserved_with_tolerance() -> None:
+    # Core Zhongshu strokes 1..3: ZD=725, ZG=751. Stroke 4 breaks up to 775 (MACD weaker),
+    # stroke 5 drops DEEPLY back inside box (735 < zg_support=744.5) so it genuinely extends the box
+    # through stroke 7 -> stroke_count >= 5, preserving internal Consolidation Divergence on stroke 4.
+    strokes = [
+        Stroke(index=0, direction="up", start_timestamp="2026-03-30", end_timestamp="2026-06-02",
+               start_raw_index=0, end_raw_index=20, start_price=624, end_price=754, high=754, low=624, macd_area=20.0, macd_peak=3.0),
+        Stroke(index=1, direction="down", start_timestamp="2026-06-02", end_timestamp="2026-06-26",
+               start_raw_index=20, end_raw_index=35, start_price=754, end_price=712, high=754, low=712, macd_area=6.0, macd_peak=1.0),
+        Stroke(index=2, direction="up", start_timestamp="2026-06-26", end_timestamp="2026-07-15",
+               start_raw_index=35, end_raw_index=48, start_price=712, end_price=751, high=751, low=712, macd_area=10.0, macd_peak=1.5),
+        Stroke(index=3, direction="down", start_timestamp="2026-07-15", end_timestamp="2026-07-29",
+               start_raw_index=48, end_raw_index=58, start_price=751, end_price=725, high=751, low=725, macd_area=5.0, macd_peak=0.9),
+        Stroke(index=4, direction="up", start_timestamp="2026-07-29", end_timestamp="2026-08-05",
+               start_raw_index=58, end_raw_index=63, start_price=725, end_price=775, high=775, low=725, macd_area=8.0, macd_peak=1.2),
+        Stroke(index=5, direction="down", start_timestamp="2026-08-05", end_timestamp="2026-08-20",
+               start_raw_index=63, end_raw_index=74, start_price=775, end_price=735, high=775, low=735, macd_area=4.0, macd_peak=0.7),
+        Stroke(index=6, direction="up", start_timestamp="2026-08-20", end_timestamp="2026-08-28",
+               start_raw_index=74, end_raw_index=80, start_price=735, end_price=770, high=770, low=735, macd_area=5.0, macd_peak=0.8),
+        Stroke(index=7, direction="down", start_timestamp="2026-08-28", end_timestamp="2026-10-01",
+               start_raw_index=80, end_raw_index=95, start_price=770, end_price=732, high=770, low=732, macd_area=7.0, macd_peak=1.1),
+    ]
+
+    zss = detect_zhongshus(strokes, overlap_tolerance_pct=0.01, merge_overlapping=False)
+    assert len(zss) == 1
+    assert zss[0].stroke_count >= 5
+
+    divs = detect_divergences(strokes, zss)
+    assert any(d.kind == "top_divergence" and d.leaving_stroke_index == 4 for d in divs)
+
+    sigs = classify_chan_signals(strokes, zss, divs, overlap_tolerance_pct=0.015)
+    assert any(s.signal_type == "sell_1" and s.stroke_index == 4 for s in sigs)
+
+
+def test_textbook_stroke_requires_peak_above_bottom_high() -> None:
+    import numpy as np
+
+    # Bottom fractal has high=108, low=100; top fractal has high=107 (<= 108) -> invalid up-stroke.
+    bottom = Fractal(kind="bottom", merged_index=0, raw_index=0, timestamp="2026-01-01", price=100.0, high=108.0, low=100.0)
+    weak_top = Fractal(kind="top", merged_index=5, raw_index=5, timestamp="2026-01-08", price=107.0, high=107.0, low=102.0)
+    valid_top = Fractal(kind="top", merged_index=10, raw_index=10, timestamp="2026-01-15", price=112.0, high=112.0, low=105.0)
+    macd = np.zeros(15)
+
+    assert build_strokes([bottom, weak_top], macd) == []
+    strokes = build_strokes([bottom, weak_top, valid_top], macd)
+    assert len(strokes) == 1
+    assert strokes[0].direction == "up"
+    assert strokes[0].end_price == 112.0
+
+
+def test_textbook_zhongshu_9_stroke_upgrade_cap() -> None:
+    strokes = []
+    for idx in range(12):
+        if idx % 2 == 0:
+            strokes.append(
+                Stroke(index=idx, direction="up", start_timestamp=f"2026-01-{idx + 1:02d}",
+                       end_timestamp=f"2026-01-{idx + 2:02d}", start_raw_index=idx * 5,
+                       end_raw_index=(idx + 1) * 5, start_price=100.0, end_price=110.0, high=110.0, low=100.0)
+            )
+        else:
+            strokes.append(
+                Stroke(index=idx, direction="down", start_timestamp=f"2026-01-{idx + 1:02d}",
+                       end_timestamp=f"2026-01-{idx + 2:02d}", start_raw_index=idx * 5,
+                       end_raw_index=(idx + 1) * 5, start_price=110.0, end_price=100.0, high=110.0, low=100.0)
+            )
+
+    zss = detect_zhongshus(strokes, overlap_tolerance_pct=0.0, merge_overlapping=True, max_extension_strokes=9)
+    assert len(zss) == 1
+    assert zss[0].stroke_count == 9
+    assert zss[0].level == 2
+    assert zss[0].upgraded is True
+
+
+def test_textbook_buy3_zhongshu_expansion() -> None:
+    strokes = [
+        Stroke(index=0, direction="up", start_timestamp="2026-01-01", end_timestamp="2026-01-05",
+               start_raw_index=0, end_raw_index=5, start_price=90.0, end_price=110.0, high=110.0, low=90.0),
+        Stroke(index=1, direction="down", start_timestamp="2026-01-05", end_timestamp="2026-01-10",
+               start_raw_index=5, end_raw_index=10, start_price=110.0, end_price=100.0, high=110.0, low=100.0),
+        Stroke(index=2, direction="up", start_timestamp="2026-01-10", end_timestamp="2026-01-15",
+               start_raw_index=10, end_raw_index=15, start_price=100.0, end_price=108.0, high=108.0, low=100.0),
+        Stroke(index=3, direction="down", start_timestamp="2026-01-15", end_timestamp="2026-01-20",
+               start_raw_index=15, end_raw_index=20, start_price=108.0, end_price=102.0, high=108.0, low=102.0),
+        Stroke(index=4, direction="up", start_timestamp="2026-01-20", end_timestamp="2026-01-25",
+               start_raw_index=20, end_raw_index=25, start_price=102.0, end_price=118.0, high=118.0, low=102.0),
+        Stroke(index=5, direction="down", start_timestamp="2026-01-25", end_timestamp="2026-01-30",
+               start_raw_index=25, end_raw_index=30, start_price=118.0, end_price=111.0, high=118.0, low=111.0),
+        Stroke(index=6, direction="up", start_timestamp="2026-01-30", end_timestamp="2026-02-04",
+               start_raw_index=30, end_raw_index=35, start_price=111.0, end_price=115.0, high=115.0, low=111.0),
+        Stroke(index=7, direction="down", start_timestamp="2026-02-04", end_timestamp="2026-02-09",
+               start_raw_index=35, end_raw_index=40, start_price=115.0, end_price=106.0, high=115.0, low=106.0),
+    ]
+    # Zhongshu on strokes 1..3 -> ZD=102, ZG=108. Stroke 4 breaks out to 118, stroke 5 holds 111 (>108) = Buy 3,
+    # stroke 7 falls back to 106 (<=108) = symmetric Zhongshu Expansion.
+    zss = detect_zhongshus(strokes, overlap_tolerance_pct=0.0, merge_overlapping=False)
+    assert len(zss) == 2
+    assert zss[0].zd == 102.0 and zss[0].zg == 108.0
+
+    sigs = classify_chan_signals(strokes, zss, [], overlap_tolerance_pct=0.0)
+    sig_types = {s.signal_type for s in sigs}
+    assert "buy_3" in sig_types
+    assert "zhongshu_expansion" in sig_types

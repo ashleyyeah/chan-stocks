@@ -1,0 +1,399 @@
+/**
+ * Typed API client for the Chan-Stocks FastAPI backend.
+ * Mirrors src/chan_stocks/models.py and src/chan_stocks/api/server.py.
+ */
+
+export const API_BASE_URL: string =
+  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+
+export type Timeframe = "1Week" | "1Day" | "1Hour";
+export type AssetClass = "core_etf" | "individual_stock" | "cash_etf";
+
+// ---------- OHLCV ----------
+
+export interface OhlcvBar {
+  /** "YYYY-MM-DD" for daily/weekly bars, unix seconds for hourly bars. */
+  time: string | number;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  close: number | null;
+  volume: number | null;
+}
+
+export interface OhlcvResponse {
+  symbol: string;
+  timeframe: Timeframe;
+  has_live_bar: boolean;
+  bars: OhlcvBar[];
+}
+
+// ---------- Indicators ----------
+
+export interface IndicatorPoint {
+  time: string | number;
+  ema_21: number | null;
+  sma_50: number | null;
+  sma_120: number | null;
+  sma_200: number | null;
+  rsi_14: number | null;
+  cci_20: number | null;
+  pmo: number | null;
+  pmo_signal: number | null;
+  pmo_diff: number | null;
+  slow_stoch_k: number | null;
+  slow_stoch_d: number | null;
+  stoch_rsi_14: number | null;
+  macd: number | null;
+  macd_signal: number | null;
+  macd_hist: number | null;
+}
+
+export interface VolumeProfileBin {
+  price_low: number;
+  price_high: number;
+  price_mid: number;
+  up_volume: number;
+  down_volume: number;
+  total_volume: number;
+}
+
+export interface VolumeProfileResult {
+  poc: number;
+  vah: number;
+  val: number;
+  total_volume: number;
+  value_area_pct: number;
+  bins: VolumeProfileBin[];
+}
+
+export interface IndicatorSnapshot {
+  timestamp: string;
+  close: number;
+  ema_21: number | null;
+  sma_50: number | null;
+  sma_120: number | null;
+  sma_200: number | null;
+  pmo: number | null;
+  pmo_signal: number | null;
+  pmo_diff: number | null;
+  macd: number | null;
+  macd_signal: number | null;
+  macd_hist: number | null;
+  rsi_14: number | null;
+  cci_20: number | null;
+  slow_stoch_k: number | null;
+  slow_stoch_d: number | null;
+  stoch_rsi_14: number | null;
+  volume_profile: VolumeProfileResult | null;
+}
+
+export interface IndicatorsResponse {
+  symbol: string;
+  timeframe: Timeframe;
+  snapshot: IndicatorSnapshot;
+  series: IndicatorPoint[];
+}
+
+// ---------- Chan structure ----------
+
+export type FractalKind = "top" | "bottom";
+
+export interface Fractal {
+  kind: FractalKind;
+  merged_index: number;
+  raw_index: number;
+  timestamp: string;
+  price: number;
+  high: number;
+  low: number;
+}
+
+export type StrokeDirection = "up" | "down";
+
+export interface Stroke {
+  index: number;
+  direction: StrokeDirection;
+  start_timestamp: string;
+  end_timestamp: string;
+  start_raw_index: number;
+  end_raw_index: number;
+  start_price: number;
+  end_price: number;
+  high: number;
+  low: number;
+  macd_area: number;
+  macd_peak: number;
+}
+
+export interface Zhongshu {
+  index: number;
+  start_timestamp: string;
+  end_timestamp: string;
+  start_stroke_index: number;
+  end_stroke_index: number;
+  /** Upper boundary (中枢上沿). */
+  zg: number;
+  /** Lower boundary (中枢下沿). */
+  zd: number;
+  /** Highest extreme inside the Zhongshu. */
+  gg: number;
+  /** Lowest extreme inside the Zhongshu. */
+  dd: number;
+  stroke_count: number;
+  level: number;
+  upgraded: boolean;
+}
+
+export type DivergenceKind = "top_divergence" | "bottom_divergence";
+
+export interface DivergenceSignal {
+  kind: DivergenceKind;
+  timestamp: string;
+  price: number;
+  entering_stroke_index: number;
+  leaving_stroke_index: number;
+  entering_macd_area: number;
+  leaving_macd_area: number;
+  entering_macd_peak: number;
+  leaving_macd_peak: number;
+  area_ratio: number;
+  peak_ratio: number;
+}
+
+export type ChanSignalType =
+  | "buy_1"
+  | "buy_2"
+  | "buy_3"
+  | "sell_1"
+  | "sell_2"
+  | "sell_3"
+  | "zhongshu_expansion";
+
+export interface ChanSignal {
+  signal_type: ChanSignalType;
+  label: string;
+  timestamp: string;
+  price: number;
+  stroke_index: number;
+  zhongshu_index: number | null;
+  details: string;
+}
+
+export type TrendState = "uptrend" | "zhongshu_chop" | "downtrend";
+export type PriceVsZhongshu = "above_zg" | "inside_zs" | "below_zd" | "no_zs";
+
+export interface ChanTimeframeAnalysis {
+  timeframe: Timeframe;
+  merged_bar_count: number;
+  fractal_count: number;
+  stroke_count: number;
+  latest_fractal: Fractal | null;
+  latest_stroke: Stroke | null;
+  active_zhongshu: Zhongshu | null;
+  recent_zhongshus: Zhongshu[];
+  divergences: DivergenceSignal[];
+  signals: ChanSignal[];
+  latest_signal: ChanSignal | null;
+  trend_state: TrendState;
+  price_vs_zhongshu: PriceVsZhongshu;
+  strokes: Stroke[];
+}
+
+export interface IntervalNestingResult {
+  aligned: boolean;
+  summary: string;
+  weekly_context: string;
+  daily_confirmation: string;
+  near_weekly_key_smas: string[];
+  strict_weekly_sell3_confirmed: boolean;
+}
+
+export interface PivotLevels {
+  invalidation_level: number | null;
+  zhongshu_expansion_level: number | null;
+  breakdown_level: number | null;
+  weekly_zg: number | null;
+  weekly_zd: number | null;
+  daily_zg: number | null;
+  daily_zd: number | null;
+  daily_poc: number | null;
+}
+
+export type RadarStatus = "Actionable Signal" | "Watchpoint Test" | "No Signal";
+
+export type MacroRegime =
+  | "weekly_uptrend"
+  | "weekly_zhongshu_chop"
+  | "weekly_downtrend";
+
+export interface PortfolioDirective {
+  radar_status: RadarStatus;
+  macro_regime: MacroRegime;
+  target_spy_pct: string;
+  target_individual_pct: string;
+  target_sgov_pct: string;
+  account_routing: string;
+  strategy_action: string;
+  tax_guidance: string[];
+  guardrail_notes: string[];
+}
+
+export interface TickerAnalysis {
+  symbol: string;
+  asset_class: AssetClass;
+  as_of: string;
+  has_live_bar: boolean;
+  weekly_indicators: IndicatorSnapshot;
+  daily_indicators: IndicatorSnapshot;
+  hourly_indicators: IndicatorSnapshot | null;
+  weekly_chan: ChanTimeframeAnalysis;
+  daily_chan: ChanTimeframeAnalysis;
+  interval_nesting: IntervalNestingResult;
+  pivots: PivotLevels;
+  directive: PortfolioDirective;
+  chart_path: string | null;
+  weekly_chart_path: string | null;
+}
+
+// ---------- Reports & chartlists ----------
+
+export interface MorningReportPayload {
+  generated_at: string;
+  strategy_mode: string;
+  tickers: TickerAnalysis[];
+}
+
+export interface ReportRequest {
+  sync?: boolean;
+  llm_provider?: string;
+  generate_charts_for?: "alerts_only" | "all" | "none";
+}
+
+export interface ReportResponse {
+  provider_used: string;
+  report_path: string;
+  html_path: string;
+  json_path: string;
+  markdown: string;
+  payload: MorningReportPayload;
+}
+
+export interface ChartList {
+  name: string;
+  description: string;
+  symbols: string[];
+  updated_at: string;
+}
+
+export interface ChartListsResponse {
+  chartlists: ChartList[];
+}
+
+// ---------- fetch helpers ----------
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      // non-JSON error body; keep statusText
+    }
+    throw new Error(`API ${init?.method ?? "GET"} ${path} failed: ${detail}`);
+  }
+  return (await res.json()) as T;
+}
+
+export function fetchOhlcv(
+  symbol: string,
+  opts: {
+    timeframe?: Timeframe;
+    limit?: number;
+    includeLive?: boolean;
+  } = {},
+): Promise<OhlcvResponse> {
+  const params = new URLSearchParams({
+    timeframe: opts.timeframe ?? "1Day",
+    limit: String(opts.limit ?? 252),
+    include_live: String(opts.includeLive ?? false),
+  });
+  return request<OhlcvResponse>(`/api/ohlcv/${encodeURIComponent(symbol)}?${params}`);
+}
+
+export function fetchIndicators(
+  symbol: string,
+  opts: {
+    timeframe?: Timeframe;
+    limit?: number;
+    bins?: number;
+  } = {},
+): Promise<IndicatorsResponse> {
+  const params = new URLSearchParams({
+    timeframe: opts.timeframe ?? "1Day",
+    limit: String(opts.limit ?? 252),
+    bins: String(opts.bins ?? 24),
+  });
+  return request<IndicatorsResponse>(
+    `/api/indicators/${encodeURIComponent(symbol)}?${params}`,
+  );
+}
+
+export function fetchChanStructure(
+  symbol: string,
+  opts: { assetClass?: AssetClass; includeLive?: boolean } = {},
+): Promise<TickerAnalysis> {
+  const params = new URLSearchParams({
+    include_live: String(opts.includeLive ?? false),
+  });
+  if (opts.assetClass) params.set("asset_class", opts.assetClass);
+  const qs = params.toString() ? `?${params}` : "";
+  return request<TickerAnalysis>(`/api/chan/${encodeURIComponent(symbol)}${qs}`);
+}
+
+export function generateMorningReport(
+  req: ReportRequest = {},
+): Promise<ReportResponse> {
+  return request<ReportResponse>("/api/report", {
+    method: "POST",
+    body: JSON.stringify({
+      sync: req.sync ?? false,
+      llm_provider: req.llm_provider ?? "template",
+      generate_charts_for: req.generate_charts_for ?? "none",
+    }),
+  });
+}
+
+export function fetchChartLists(): Promise<ChartListsResponse> {
+  return request<ChartListsResponse>("/api/chartlists");
+}
+
+export function saveChartList(list: {
+  name: string;
+  description?: string;
+  symbols: string[];
+}): Promise<ChartList> {
+  return request<ChartList>("/api/chartlists", {
+    method: "POST",
+    body: JSON.stringify({
+      name: list.name,
+      description: list.description ?? "",
+      symbols: list.symbols,
+    }),
+  });
+}
+
+export function deleteChartList(name: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(
+    `/api/chartlists/${encodeURIComponent(name)}`,
+    { method: "DELETE" },
+  );
+}

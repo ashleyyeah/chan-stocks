@@ -1,0 +1,941 @@
+"""Deterministic Chan Theory (缠论) structure engine.
+
+Computes:
+1. K-Line Inclusion Merging (包含处理)
+2. Top/Bottom Fractals (顶/底分型)
+3. Strokes (笔) with MACD histogram area & peak
+4. Zhongshu (中枢) with ZG/ZD/GG/DD boundaries
+5. Top/Bottom Divergence (顶/底背驰)
+6. Buy/Sell 1-3 Signals & Zhongshu Expansion (一二三买卖点 & 中枢扩展)
+7. Weekly + Daily Interval Nesting (区间套) & Strict Weekly 3rd Sell filter
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from chan_stocks.indicators.technical import compute_macd
+from chan_stocks.models import (
+    ChanSignal,
+    ChanTimeframeAnalysis,
+    DivergenceSignal,
+    Fractal,
+    IndicatorSnapshot,
+    IntervalNestingResult,
+    Stroke,
+    Timeframe,
+    Zhongshu,
+)
+
+
+@dataclass
+class MergedBar:
+    merged_index: int
+    raw_index: int
+    timestamp: str
+    high: float
+    low: float
+
+
+def merge_klines(df: pd.DataFrame) -> list[MergedBar]:
+    """Perform Chan Theory K-line inclusion merging (包含处理)."""
+    if df is None or df.empty:
+        return []
+
+    highs = df["high"].to_numpy(dtype=float)
+    lows = df["low"].to_numpy(dtype=float)
+    timestamps = [ts.isoformat() if hasattr(ts, "isoformat") else str(ts) for ts in df.index]
+
+    merged: list[MergedBar] = [
+        MergedBar(
+            merged_index=0,
+            raw_index=0,
+            timestamp=timestamps[0],
+            high=float(highs[0]),
+            low=float(lows[0]),
+        )
+    ]
+    direction = 1  # +1 up, -1 down
+
+    for raw_idx in range(1, len(df)):
+        h = float(highs[raw_idx])
+        l = float(lows[raw_idx])
+        prev = merged[-1]
+
+        prev_contains_curr = prev.high >= h and prev.low <= l
+        curr_contains_prev = h >= prev.high and l <= prev.low
+
+        if prev_contains_curr or curr_contains_prev:
+            if direction >= 0:
+                new_high = max(prev.high, h)
+                new_low = max(prev.low, l)
+                if h >= prev.high:
+                    prev.raw_index = raw_idx
+                    prev.timestamp = timestamps[raw_idx]
+            else:
+                new_high = min(prev.high, h)
+                new_low = min(prev.low, l)
+                if l <= prev.low:
+                    prev.raw_index = raw_idx
+                    prev.timestamp = timestamps[raw_idx]
+            prev.high = new_high
+            prev.low = new_low
+        else:
+            if h > prev.high and l > prev.low:
+                direction = 1
+            elif h < prev.high and l < prev.low:
+                direction = -1
+            merged.append(
+                MergedBar(
+                    merged_index=len(merged),
+                    raw_index=raw_idx,
+                    timestamp=timestamps[raw_idx],
+                    high=h,
+                    low=l,
+                )
+            )
+
+    return merged
+
+
+def detect_fractals(merged: list[MergedBar]) -> list[Fractal]:
+    """Detect Top (顶分型) and Bottom (底分型) fractals on merged K-lines."""
+    fractals: list[Fractal] = []
+    if len(merged) < 3:
+        return fractals
+
+    for i in range(1, len(merged) - 1):
+        left, mid, right = merged[i - 1], merged[i], merged[i + 1]
+        if mid.high > left.high and mid.high > right.high and mid.low > left.low and mid.low > right.low:
+            fractals.append(
+                Fractal(
+                    kind="top",
+                    merged_index=mid.merged_index,
+                    raw_index=mid.raw_index,
+                    timestamp=mid.timestamp,
+                    price=round(mid.high, 4),
+                    high=round(mid.high, 4),
+                    low=round(mid.low, 4),
+                )
+            )
+        elif mid.low < left.low and mid.low < right.low and mid.high < left.high and mid.high < right.high:
+            fractals.append(
+                Fractal(
+                    kind="bottom",
+                    merged_index=mid.merged_index,
+                    raw_index=mid.raw_index,
+                    timestamp=mid.timestamp,
+                    price=round(mid.low, 4),
+                    high=round(mid.high, 4),
+                    low=round(mid.low, 4),
+                )
+            )
+
+    return fractals
+
+
+def _stroke_macd_metrics(
+    macd_hist: np.ndarray,
+    start_raw_idx: int,
+    end_raw_idx: int,
+    direction: str,
+) -> tuple[float, float]:
+    """Compute cumulative MACD histogram area and peak height for a stroke."""
+    lo = max(0, min(start_raw_idx, end_raw_idx))
+    hi = min(len(macd_hist) - 1, max(start_raw_idx, end_raw_idx))
+    segment = macd_hist[lo : hi + 1]
+    segment = segment[~np.isnan(segment)]
+    if segment.size == 0:
+        return 0.0, 0.0
+
+    if direction == "up":
+        pos = np.clip(segment, 0.0, None)
+        return round(float(np.sum(pos)), 6), round(float(np.max(pos)), 6)
+    neg = np.clip(-segment, 0.0, None)
+    return round(float(np.sum(neg)), 6), round(float(np.max(neg)), 6)
+
+
+def build_strokes(
+    fractals: list[Fractal],
+    macd_hist: np.ndarray,
+    min_merged_gap: int = 4,
+) -> list[Stroke]:
+    """Construct alternating Chan Theory strokes (笔) from fractals."""
+    if len(fractals) < 2:
+        return []
+
+    pivots: list[Fractal] = [fractals[0]]
+
+    for f in fractals[1:]:
+        last = pivots[-1]
+        if f.kind == last.kind:
+            # Extend to a more extreme same-side fractal
+            if (f.kind == "top" and f.high >= last.high) or (f.kind == "bottom" and f.low <= last.low):
+                pivots[-1] = f
+            continue
+
+        # Opposite-side fractal: check strict spacing & price validity
+        if f.merged_index - last.merged_index < min_merged_gap:
+            continue
+
+        if last.kind == "bottom" and f.kind == "top" and f.high > last.high and f.low > last.low:
+            pivots.append(f)
+        elif last.kind == "top" and f.kind == "bottom" and f.low < last.low and f.high < last.high:
+            pivots.append(f)
+
+    strokes: list[Stroke] = []
+    for idx in range(len(pivots) - 1):
+        p0, p1 = pivots[idx], pivots[idx + 1]
+        direction = "up" if p0.kind == "bottom" else "down"
+        area, peak = _stroke_macd_metrics(macd_hist, p0.raw_index, p1.raw_index, direction)
+        strokes.append(
+            Stroke(
+                index=idx,
+                direction=direction,
+                start_timestamp=p0.timestamp,
+                end_timestamp=p1.timestamp,
+                start_raw_index=p0.raw_index,
+                end_raw_index=p1.raw_index,
+                start_price=p0.price,
+                end_price=p1.price,
+                high=round(max(p0.price, p1.price), 4),
+                low=round(min(p0.price, p1.price), 4),
+                macd_area=area,
+                macd_peak=peak,
+            )
+        )
+
+    return strokes
+
+
+def _merge_overlapping_zhongshus(
+    zhongshus: list[Zhongshu],
+    overlap_tolerance_pct: float,
+    max_extension_strokes: int = 9,
+) -> list[Zhongshu]:
+    """Merge consecutive Zhongshus whose core [ZD, ZG] zones overlap within tolerance.
+
+    Respects the textbook 9-stroke upgrade cap: never merges an already-upgraded
+    Zhongshu or merges past `max_extension_strokes`.
+    """
+    if len(zhongshus) <= 1:
+        return zhongshus
+
+    merged: list[Zhongshu] = [zhongshus[0]]
+    for curr in zhongshus[1:]:
+        prev = merged[-1]
+        core_overlaps = (
+            curr.zd <= prev.zg * (1.0 + overlap_tolerance_pct)
+            and curr.zg >= prev.zd * (1.0 - overlap_tolerance_pct)
+        )
+        merged_count = curr.end_stroke_index - prev.start_stroke_index + 1
+        if (
+            core_overlaps
+            and not prev.upgraded
+            and prev.stroke_count < max_extension_strokes
+            and merged_count <= max_extension_strokes
+        ):
+            is_upgraded = merged_count >= max_extension_strokes
+            merged[-1] = Zhongshu(
+                index=prev.index,
+                start_timestamp=prev.start_timestamp,
+                end_timestamp=curr.end_timestamp,
+                start_stroke_index=prev.start_stroke_index,
+                end_stroke_index=curr.end_stroke_index,
+                zg=round(max(prev.zg, curr.zg), 4),
+                zd=round(min(prev.zd, curr.zd), 4),
+                gg=round(max(prev.gg, curr.gg), 4),
+                dd=round(min(prev.dd, curr.dd), 4),
+                stroke_count=merged_count,
+                level=2 if is_upgraded else 1,
+                upgraded=is_upgraded,
+            )
+        else:
+            merged.append(curr)
+
+    return [zs.model_copy(update={"index": idx}) for idx, zs in enumerate(merged)]
+
+
+def _fuzzy_bounds(zg: float, zd: float, overlap_tolerance_pct: float) -> tuple[float, float]:
+    """Compute inward fuzzy support/resistance thresholds for ZG and ZD.
+
+    Allows a tiny spike back into ZG (on a Buy 3 retest) or into ZD (on a Sell 3
+    retest) to still count as holding support/resistance at that boundary.
+    Capped at 25% of box height so `zg_support > zd_resistance` always holds.
+    """
+    box_h = max(zg - zd, 0.0)
+    zg_margin = min(zg * overlap_tolerance_pct, box_h * 0.25)
+    zd_margin = min(zd * overlap_tolerance_pct, box_h * 0.25)
+    return zg - zg_margin, zd + zd_margin
+
+
+def detect_zhongshus(
+    strokes: list[Stroke],
+    overlap_tolerance_pct: float = 0.0,
+    merge_overlapping: bool = False,
+    max_extension_strokes: int = 9,
+) -> list[Zhongshu]:
+    """Identify consolidation centers (中枢) from 3+ overlapping consecutive strokes.
+
+    Per textbook Chan Theory:
+    - Entering-impulse rule (Lesson 17): if `s0` starts strictly outside `s1..s3`, spans
+      `> 1.5 * (s1.high - s1.low)`, and `s1..s3` overlap validly, treat `s0` as the entering
+      stroke (进入段) and start the Zhongshu at `s1`.
+    - Core Zhongshu is formed by strokes `i, i+1, i+2` with `ZG = min(highs) > ZD = max(lows)`.
+    - Inward fuzzy boundary (`overlap_tolerance_pct`): a breakout retest with only a tiny
+      spike back into `ZG` (`low >= zg_support`) or `ZD` (`high <= zd_resistance`) still
+      counts as exiting the box (showing support/resistance at that level). Only a deeper
+      re-entry extends the box, up to `max_extension_strokes` (default 9, 九段升级).
+    - When `stroke_count >= max_extension_strokes`, marks `level=2, upgraded=True`.
+    """
+    zhongshus: list[Zhongshu] = []
+    n = len(strokes)
+    if n < 3:
+        return zhongshus
+
+    i = 1 if n >= 4 else 0
+
+    while i <= n - 3:
+        s0, s1, s2 = strokes[i], strokes[i + 1], strokes[i + 2]
+
+        # Textbook entering-impulse rule (进入段 — Lesson 17)
+        if i + 3 < n:
+            s3 = strokes[i + 3]
+            s0_span = s0.high - s0.low
+            s1_span = s1.high - s1.low
+            is_entering_up = (
+                s0.direction == "up"
+                and s0.low < min(s1.low, s2.low, s3.low)
+                and s0_span > 1.5 * s1_span
+            )
+            is_entering_down = (
+                s0.direction == "down"
+                and s0.high > max(s1.high, s2.high, s3.high)
+                and s0_span > 1.5 * s1_span
+            )
+            if (is_entering_up or is_entering_down) and min(s1.high, s2.high, s3.high) > max(
+                s1.low, s2.low, s3.low
+            ):
+                i += 1
+                continue
+
+        zg = min(s0.high, s1.high, s2.high)
+        zd = max(s0.low, s1.low, s2.low)
+
+        if zg > zd:
+            gg = max(s0.high, s1.high, s2.high)
+            dd = min(s0.low, s1.low, s2.low)
+            end_idx = i + 2
+            zg_support, zd_resistance = _fuzzy_bounds(zg, zd, overlap_tolerance_pct)
+
+            # Extend Zhongshu until a leaving stroke exits [ZD, ZG] (allowing a small inward
+            # spike on retest to confirm support/resistance) or the 9-stroke upgrade cap hits
+            j = i + 3
+            while j < n and (end_idx - i + 1) < max_extension_strokes:
+                sj = strokes[j]
+                if overlap_tolerance_pct > 0:
+                    retest_held_above = j + 1 >= n or strokes[j + 1].low >= zg_support
+                    retest_held_below = j + 1 >= n or strokes[j + 1].high <= zd_resistance
+                    reenters_box = sj.low < zg_support and sj.high > zd_resistance
+                else:
+                    retest_held_above = j + 1 >= n or strokes[j + 1].low > zg
+                    retest_held_below = j + 1 >= n or strokes[j + 1].high < zd
+                    reenters_box = sj.low <= zg and sj.high >= zd
+
+                exits_above = sj.direction == "up" and sj.high > zg and retest_held_above
+                exits_below = sj.direction == "down" and sj.low < zd and retest_held_below
+                if exits_above or exits_below:
+                    break
+
+                if reenters_box:
+                    gg = max(gg, sj.high)
+                    dd = min(dd, sj.low)
+                    end_idx = j
+                    j += 1
+                else:
+                    break
+
+            stroke_count = end_idx - i + 1
+            upgraded = stroke_count >= max_extension_strokes
+            zhongshus.append(
+                Zhongshu(
+                    index=len(zhongshus),
+                    start_timestamp=s0.start_timestamp,
+                    end_timestamp=strokes[end_idx].end_timestamp,
+                    start_stroke_index=i,
+                    end_stroke_index=end_idx,
+                    zg=round(zg, 4),
+                    zd=round(zd, 4),
+                    gg=round(gg, 4),
+                    dd=round(dd, 4),
+                    stroke_count=stroke_count,
+                    level=2 if upgraded else 1,
+                    upgraded=upgraded,
+                )
+            )
+            # Advance past the leaving stroke so the next Zhongshu has its own entering stroke
+            i = end_idx + 2
+        else:
+            i += 1
+
+    if merge_overlapping:
+        return _merge_overlapping_zhongshus(zhongshus, overlap_tolerance_pct, max_extension_strokes)
+    return zhongshus
+
+
+def detect_divergences(
+    strokes: list[Stroke],
+    zhongshus: list[Zhongshu],
+) -> list[DivergenceSignal]:
+    """Detect Top/Bottom Divergence (顶/底背驰) by comparing entering vs leaving MACD area & peak."""
+    divergences: list[DivergenceSignal] = []
+    seen_leaving: set[int] = set()
+
+    for zs in zhongshus:
+        enter_idx = zs.start_stroke_index - 1
+        leave_idx = zs.end_stroke_index + 1
+
+        # 1. Consolidation Divergence (盘整背驰) inside extended Zhongshus (stroke_count >= 5)
+        if zs.stroke_count >= 5 and enter_idx >= 0:
+            entering = strokes[enter_idx]
+            if entering.macd_area > 0:
+                inner_same = [
+                    s
+                    for s in strokes[zs.start_stroke_index : zs.end_stroke_index + 1]
+                    if s.direction == entering.direction and s.macd_area > 0
+                ]
+                if entering.direction == "up" and inner_same:
+                    peak_s = max(inner_same, key=lambda s: s.high)
+                    if peak_s.index not in seen_leaving and peak_s.high > entering.high:
+                        area_ratio = peak_s.macd_area / entering.macd_area
+                        peak_ratio = (peak_s.macd_peak / entering.macd_peak) if entering.macd_peak > 0 else 1.0
+                        if area_ratio < 0.90:
+                            divergences.append(
+                                DivergenceSignal(
+                                    kind="top_divergence",
+                                    timestamp=peak_s.end_timestamp,
+                                    price=peak_s.high,
+                                    entering_stroke_index=entering.index,
+                                    leaving_stroke_index=peak_s.index,
+                                    entering_macd_area=entering.macd_area,
+                                    leaving_macd_area=peak_s.macd_area,
+                                    entering_macd_peak=entering.macd_peak,
+                                    leaving_macd_peak=peak_s.macd_peak,
+                                    area_ratio=round(area_ratio, 4),
+                                    peak_ratio=round(peak_ratio, 4),
+                                )
+                            )
+                            seen_leaving.add(peak_s.index)
+                elif entering.direction == "down" and inner_same:
+                    trough_s = min(inner_same, key=lambda s: s.low)
+                    if trough_s.index not in seen_leaving and trough_s.low < entering.low:
+                        area_ratio = trough_s.macd_area / entering.macd_area
+                        peak_ratio = (trough_s.macd_peak / entering.macd_peak) if entering.macd_peak > 0 else 1.0
+                        if area_ratio < 0.90:
+                            divergences.append(
+                                DivergenceSignal(
+                                    kind="bottom_divergence",
+                                    timestamp=trough_s.end_timestamp,
+                                    price=trough_s.low,
+                                    entering_stroke_index=entering.index,
+                                    leaving_stroke_index=trough_s.index,
+                                    entering_macd_area=entering.macd_area,
+                                    leaving_macd_area=trough_s.macd_area,
+                                    entering_macd_peak=entering.macd_peak,
+                                    leaving_macd_peak=trough_s.macd_peak,
+                                    area_ratio=round(area_ratio, 4),
+                                    peak_ratio=round(peak_ratio, 4),
+                                )
+                            )
+                            seen_leaving.add(trough_s.index)
+
+        if enter_idx < 0 or leave_idx >= len(strokes):
+            continue
+
+        entering = strokes[enter_idx]
+        leaving = strokes[leave_idx]
+        if entering.direction != leaving.direction:
+            continue
+
+        if entering.macd_area <= 0 or leaving.macd_area <= 0:
+            continue
+
+        area_ratio = leaving.macd_area / entering.macd_area
+        peak_ratio = (leaving.macd_peak / entering.macd_peak) if entering.macd_peak > 0 else 1.0
+
+        if entering.direction == "up" and leaving.high > entering.high:
+            if area_ratio < 0.95 or (area_ratio < 1.05 and peak_ratio < 0.90):
+                divergences.append(
+                    DivergenceSignal(
+                        kind="top_divergence",
+                        timestamp=leaving.end_timestamp,
+                        price=leaving.high,
+                        entering_stroke_index=entering.index,
+                        leaving_stroke_index=leaving.index,
+                        entering_macd_area=entering.macd_area,
+                        leaving_macd_area=leaving.macd_area,
+                        entering_macd_peak=entering.macd_peak,
+                        leaving_macd_peak=leaving.macd_peak,
+                        area_ratio=round(area_ratio, 4),
+                        peak_ratio=round(peak_ratio, 4),
+                    )
+                )
+                seen_leaving.add(leaving.index)
+        elif entering.direction == "down" and leaving.low < entering.low:
+            if area_ratio < 0.95 or (area_ratio < 1.05 and peak_ratio < 0.90):
+                divergences.append(
+                    DivergenceSignal(
+                        kind="bottom_divergence",
+                        timestamp=leaving.end_timestamp,
+                        price=leaving.low,
+                        entering_stroke_index=entering.index,
+                        leaving_stroke_index=leaving.index,
+                        entering_macd_area=entering.macd_area,
+                        leaving_macd_area=leaving.macd_area,
+                        entering_macd_peak=entering.macd_peak,
+                        leaving_macd_peak=leaving.macd_peak,
+                        area_ratio=round(area_ratio, 4),
+                        peak_ratio=round(peak_ratio, 4),
+                    )
+                )
+                seen_leaving.add(leaving.index)
+
+    # Also check the latest pair of same-direction strokes for fresh swing divergence
+    if len(strokes) >= 3:
+        latest = strokes[-1]
+        prev_same = strokes[-3]
+        if (
+            latest.index not in seen_leaving
+            and latest.direction == prev_same.direction
+            and prev_same.macd_area > 0
+            and latest.macd_area > 0
+        ):
+            area_ratio = latest.macd_area / prev_same.macd_area
+            peak_ratio = (latest.macd_peak / prev_same.macd_peak) if prev_same.macd_peak > 0 else 1.0
+            if latest.direction == "up" and latest.high > prev_same.high and area_ratio < 0.90:
+                divergences.append(
+                    DivergenceSignal(
+                        kind="top_divergence",
+                        timestamp=latest.end_timestamp,
+                        price=latest.high,
+                        entering_stroke_index=prev_same.index,
+                        leaving_stroke_index=latest.index,
+                        entering_macd_area=prev_same.macd_area,
+                        leaving_macd_area=latest.macd_area,
+                        entering_macd_peak=prev_same.macd_peak,
+                        leaving_macd_peak=latest.macd_peak,
+                        area_ratio=round(area_ratio, 4),
+                        peak_ratio=round(peak_ratio, 4),
+                    )
+                )
+            elif latest.direction == "down" and latest.low < prev_same.low and area_ratio < 0.90:
+                divergences.append(
+                    DivergenceSignal(
+                        kind="bottom_divergence",
+                        timestamp=latest.end_timestamp,
+                        price=latest.low,
+                        entering_stroke_index=prev_same.index,
+                        leaving_stroke_index=latest.index,
+                        entering_macd_area=prev_same.macd_area,
+                        leaving_macd_area=latest.macd_area,
+                        entering_macd_peak=prev_same.macd_peak,
+                        leaving_macd_peak=latest.macd_peak,
+                        area_ratio=round(area_ratio, 4),
+                        peak_ratio=round(peak_ratio, 4),
+                    )
+                )
+
+    return divergences
+
+
+def classify_chan_signals(
+    strokes: list[Stroke],
+    zhongshus: list[Zhongshu],
+    divergences: list[DivergenceSignal],
+    overlap_tolerance_pct: float = 0.0,
+) -> list[ChanSignal]:
+    """Classify Chan Theory Buy/Sell 1-3 signals and Zhongshu Expansion."""
+    signals: list[ChanSignal] = []
+
+    # 1. Buy 1 (一买) & Sell 1 (一卖) from divergences, plus Buy 2 (二买) & Sell 2 (二卖)
+    for div in divergences:
+        leave_idx = div.leaving_stroke_index
+        if div.kind == "bottom_divergence":
+            signals.append(
+                ChanSignal(
+                    signal_type="buy_1",
+                    label="Buy 1 (一买)",
+                    timestamp=div.timestamp,
+                    price=div.price,
+                    stroke_index=leave_idx,
+                    details=(
+                        f"Bottom divergence: MACD area ratio {div.area_ratio:.2f}, "
+                        f"peak ratio {div.peak_ratio:.2f}"
+                    ),
+                )
+            )
+            # Buy 2: pullback down-stroke (leave_idx + 2) holding Buy 1 support (allowing tiny inward spike)
+            if leave_idx + 2 < len(strokes):
+                pullback = strokes[leave_idx + 2]
+                buy1_floor = div.price * (1.0 - overlap_tolerance_pct)
+                held_support = pullback.low >= buy1_floor if overlap_tolerance_pct > 0 else pullback.low > div.price
+                if pullback.direction == "down" and held_support:
+                    note = (
+                        f"Higher low {pullback.low:.2f} above Buy 1 low {div.price:.2f}"
+                        if pullback.low > div.price
+                        else f"Held Buy 1 support {div.price:.2f} (minor spike to {pullback.low:.2f} within {overlap_tolerance_pct:.1%} tolerance)"
+                    )
+                    signals.append(
+                        ChanSignal(
+                            signal_type="buy_2",
+                            label="Buy 2 (二买)",
+                            timestamp=pullback.end_timestamp,
+                            price=pullback.low,
+                            stroke_index=pullback.index,
+                            details=note,
+                        )
+                    )
+        else:
+            signals.append(
+                ChanSignal(
+                    signal_type="sell_1",
+                    label="Sell 1 (一卖)",
+                    timestamp=div.timestamp,
+                    price=div.price,
+                    stroke_index=leave_idx,
+                    details=(
+                        f"Top divergence: MACD area ratio {div.area_ratio:.2f}, "
+                        f"peak ratio {div.peak_ratio:.2f}"
+                    ),
+                )
+            )
+            # Sell 2: rebound up-stroke (leave_idx + 2) holding Sell 1 resistance (allowing tiny inward spike)
+            if leave_idx + 2 < len(strokes):
+                rebound = strokes[leave_idx + 2]
+                sell1_ceil = div.price * (1.0 + overlap_tolerance_pct)
+                held_resistance = rebound.high <= sell1_ceil if overlap_tolerance_pct > 0 else rebound.high < div.price
+                if rebound.direction == "up" and held_resistance:
+                    note = (
+                        f"Lower high {rebound.high:.2f} below Sell 1 high {div.price:.2f}"
+                        if rebound.high < div.price
+                        else f"Held Sell 1 resistance {div.price:.2f} (minor spike to {rebound.high:.2f} within {overlap_tolerance_pct:.1%} tolerance)"
+                    )
+                    signals.append(
+                        ChanSignal(
+                            signal_type="sell_2",
+                            label="Sell 2 (二卖)",
+                            timestamp=rebound.end_timestamp,
+                            price=rebound.high,
+                            stroke_index=rebound.index,
+                            details=note,
+                        )
+                    )
+
+    # 2. Buy 3 (三买), Sell 3 (三卖), and symmetric Zhongshu Expansion (中枢扩展)
+    emitted_signals: set[tuple[str, int]] = set()
+    for zs in zhongshus:
+        leave_idx = zs.end_stroke_index + 1
+        retest_idx = zs.end_stroke_index + 2
+        if retest_idx >= len(strokes):
+            continue
+
+        leaving = strokes[leave_idx]
+        retest = strokes[retest_idx]
+        zg_support, zd_resistance = _fuzzy_bounds(zs.zg, zs.zd, overlap_tolerance_pct)
+
+        # Buy 3: breakout above ZG with pullback holding ZG support (allowing small spike back into ZG)
+        buy3_held = retest.low >= zg_support if overlap_tolerance_pct > 0 else retest.low > zs.zg
+        if leaving.direction == "up" and leaving.high > zs.zg and retest.direction == "down" and buy3_held:
+            buy3_note = (
+                f"Pullback low {retest.low:.2f} held above ZG {zs.zg:.2f}"
+                if retest.low > zs.zg
+                else f"Pullback low {retest.low:.2f} held ZG {zs.zg:.2f} support (minor spike within {overlap_tolerance_pct:.1%} tolerance)"
+            )
+            signals.append(
+                ChanSignal(
+                    signal_type="buy_3",
+                    label="Buy 3 (三买)",
+                    timestamp=retest.end_timestamp,
+                    price=retest.low,
+                    stroke_index=retest.index,
+                    zhongshu_index=zs.index,
+                    details=buy3_note,
+                )
+            )
+            # Symmetric Zhongshu Expansion: subsequent down-stroke penetrates back inside ZG after Buy 3
+            for k in range(retest_idx + 1, min(retest_idx + 4, len(strokes))):
+                later = strokes[k]
+                reentered = later.low < zg_support if overlap_tolerance_pct > 0 else later.low <= zs.zg
+                if later.direction == "down" and reentered:
+                    key = ("zhongshu_expansion", later.index)
+                    if key not in emitted_signals:
+                        emitted_signals.add(key)
+                        signals.append(
+                            ChanSignal(
+                                signal_type="zhongshu_expansion",
+                                label="Zhongshu Expansion (中枢扩展)",
+                                timestamp=later.end_timestamp,
+                                price=later.low,
+                                stroke_index=later.index,
+                                zhongshu_index=zs.index,
+                                details=f"Pullback {later.low:.2f} re-entered ZG {zs.zg:.2f} after Buy 3",
+                            )
+                        )
+                    break
+
+        # Sell 3: breakdown below ZD with rebound rejecting at ZD resistance (allowing small spike back into ZD)
+        sell3_held = retest.high <= zd_resistance if overlap_tolerance_pct > 0 else retest.high < zs.zd
+        if leaving.direction == "down" and leaving.low < zs.zd and retest.direction == "up" and sell3_held:
+            sell3_note = (
+                f"Rebound high {retest.high:.2f} rejected below ZD {zs.zd:.2f}"
+                if retest.high < zs.zd
+                else f"Rebound high {retest.high:.2f} rejected at ZD {zs.zd:.2f} (minor spike within {overlap_tolerance_pct:.1%} tolerance)"
+            )
+            signals.append(
+                ChanSignal(
+                    signal_type="sell_3",
+                    label="Sell 3 (三卖)",
+                    timestamp=retest.end_timestamp,
+                    price=retest.high,
+                    stroke_index=retest.index,
+                    zhongshu_index=zs.index,
+                    details=sell3_note,
+                )
+            )
+            # Zhongshu Expansion: subsequent up-stroke penetrates back above ZD after Sell 3
+            for k in range(retest_idx + 1, min(retest_idx + 4, len(strokes))):
+                later = strokes[k]
+                reclaimed = later.high > zd_resistance if overlap_tolerance_pct > 0 else later.high >= zs.zd
+                if later.direction == "up" and reclaimed:
+                    key = ("zhongshu_expansion", later.index)
+                    if key not in emitted_signals:
+                        emitted_signals.add(key)
+                        signals.append(
+                            ChanSignal(
+                                signal_type="zhongshu_expansion",
+                                label="Zhongshu Expansion (中枢扩展)",
+                                timestamp=later.end_timestamp,
+                                price=later.high,
+                                stroke_index=later.index,
+                                zhongshu_index=zs.index,
+                                details=f"Rebound {later.high:.2f} reclaimed ZD {zs.zd:.2f} after Sell 3",
+                            )
+                        )
+                    break
+
+    # 3. Consecutive-Zhongshu [DD, GG] envelope-overlap Expansion (Lesson 20)
+    for prev_zs, curr_zs in zip(zhongshus, zhongshus[1:]):
+        if curr_zs.dd <= prev_zs.gg and curr_zs.gg >= prev_zs.dd:
+            key = ("zhongshu_expansion", curr_zs.end_stroke_index)
+            if key not in emitted_signals:
+                emitted_signals.add(key)
+                signals.append(
+                    ChanSignal(
+                        signal_type="zhongshu_expansion",
+                        label="Zhongshu Expansion (中枢扩展)",
+                        timestamp=curr_zs.end_timestamp,
+                        price=curr_zs.zg,
+                        stroke_index=curr_zs.end_stroke_index,
+                        zhongshu_index=curr_zs.index,
+                        details=(
+                            f"Volatility envelope [{curr_zs.dd:.2f}, {curr_zs.gg:.2f}] overlapped "
+                            f"prior Zhongshu [{prev_zs.dd:.2f}, {prev_zs.gg:.2f}]"
+                        ),
+                    )
+                )
+
+    signals.sort(key=lambda s: (s.stroke_index, s.timestamp))
+    return signals
+
+
+def analyze_chan_structure(
+    df: pd.DataFrame,
+    timeframe: Timeframe,
+    overlap_tolerance_pct: float = 0.01,
+    merge_overlapping_zhongshus: bool = False,
+    max_extension_strokes: int = 9,
+) -> ChanTimeframeAnalysis:
+    """Run full deterministic Chan Theory analysis for a single timeframe."""
+    if df is None or df.empty:
+        return ChanTimeframeAnalysis(
+            timeframe=timeframe,
+            merged_bar_count=0,
+            fractal_count=0,
+            stroke_count=0,
+        )
+
+    if "macd_hist" in df.columns:
+        macd_hist = df["macd_hist"].to_numpy(dtype=float)
+    else:
+        macd_hist = compute_macd(df["close"])["macd_hist"].to_numpy(dtype=float)
+
+    merged = merge_klines(df)
+    fractals = detect_fractals(merged)
+    strokes = build_strokes(fractals, macd_hist)
+    zhongshus = detect_zhongshus(
+        strokes,
+        overlap_tolerance_pct=overlap_tolerance_pct,
+        merge_overlapping=merge_overlapping_zhongshus,
+        max_extension_strokes=max_extension_strokes,
+    )
+    divergences = detect_divergences(strokes, zhongshus)
+    if overlap_tolerance_pct > 0 or merge_overlapping_zhongshus:
+        strict_zss = detect_zhongshus(
+            strokes,
+            overlap_tolerance_pct=0.0,
+            merge_overlapping=False,
+            max_extension_strokes=max_extension_strokes,
+        )
+        all_divs = [*divergences, *detect_divergences(strokes, strict_zss)]
+        combined: dict[tuple[str, int], DivergenceSignal] = {}
+        for d in all_divs:
+            key = (d.kind, d.entering_stroke_index)
+            prev = combined.get(key)
+            if prev is None:
+                combined[key] = d
+            elif (d.kind == "top_divergence" and d.price > prev.price) or (
+                d.kind == "bottom_divergence" and d.price < prev.price
+            ):
+                combined[key] = d
+        divergences = sorted(combined.values(), key=lambda d: d.leaving_stroke_index)
+    signals = classify_chan_signals(
+        strokes,
+        zhongshus,
+        divergences,
+        overlap_tolerance_pct=overlap_tolerance_pct,
+    )
+
+    active_zs = zhongshus[-1] if zhongshus else None
+    latest_close = float(df["close"].iloc[-1])
+
+    price_vs_zs: str = "no_zs"
+    if active_zs is not None:
+        if latest_close > active_zs.zg:
+            price_vs_zs = "above_zg"
+        elif latest_close < active_zs.zd:
+            price_vs_zs = "below_zd"
+        else:
+            price_vs_zs = "inside_zs"
+
+    latest_signal = signals[-1] if signals else None
+
+    # Determine structural trend state
+    trend_state = "zhongshu_chop"
+    if latest_signal is not None and latest_signal.signal_type == "sell_3" and price_vs_zs == "below_zd":
+        trend_state = "downtrend"
+    elif latest_signal is not None and latest_signal.signal_type == "buy_3" and price_vs_zs == "above_zg":
+        trend_state = "uptrend"
+    elif price_vs_zs == "above_zg":
+        trend_state = "uptrend"
+    elif price_vs_zs == "below_zd":
+        trend_state = "downtrend"
+    elif active_zs is None and len(strokes) >= 2:
+        if strokes[-1].end_price > strokes[0].start_price and strokes[-1].direction == "up":
+            trend_state = "uptrend"
+        elif strokes[-1].end_price < strokes[0].start_price and strokes[-1].direction == "down":
+            trend_state = "downtrend"
+
+    return ChanTimeframeAnalysis(
+        timeframe=timeframe,
+        merged_bar_count=len(merged),
+        fractal_count=len(fractals),
+        stroke_count=len(strokes),
+        latest_fractal=fractals[-1] if fractals else None,
+        latest_stroke=strokes[-1] if strokes else None,
+        active_zhongshu=active_zs,
+        recent_zhongshus=zhongshus[-3:],
+        divergences=divergences[-5:],
+        signals=signals[-8:],
+        latest_signal=latest_signal,
+        trend_state=trend_state,
+        price_vs_zhongshu=price_vs_zs,
+        strokes=strokes[-12:],
+    )
+
+
+def evaluate_interval_nesting(
+    weekly_chan: ChanTimeframeAnalysis,
+    daily_chan: ChanTimeframeAnalysis,
+    weekly_indicators: IndicatorSnapshot,
+    daily_indicators: IndicatorSnapshot,
+) -> IntervalNestingResult:
+    """Cross-reference Weekly structure/key SMAs with Daily Buy/Sell 1-3 signals (区间套)."""
+    close = daily_indicators.close
+    near_smas: list[str] = []
+    for label, sma_val in [
+        ("50W SMA", weekly_indicators.sma_50),
+        ("120W SMA", weekly_indicators.sma_120),
+        ("200W SMA", weekly_indicators.sma_200),
+    ]:
+        if sma_val and sma_val > 0:
+            dist_pct = abs(close - sma_val) / sma_val
+            if dist_pct <= 0.04:
+                near_smas.append(f"{label} ({sma_val:.2f})")
+
+    w_sig = weekly_chan.latest_signal.signal_type if weekly_chan.latest_signal else None
+    d_sig = daily_chan.latest_signal.signal_type if daily_chan.latest_signal else None
+
+    # Strict Weekly 3rd Sell Filter:
+    # Confirmed break below Weekly ZD PLUS a failed Daily-level retest
+    weekly_below_zd = (
+        weekly_chan.active_zhongshu is not None
+        and close < weekly_chan.active_zhongshu.zd
+    )
+    weekly_has_sell3_pressure = w_sig == "sell_3" or weekly_below_zd
+
+    daily_retest_failed = False
+    if weekly_chan.active_zhongshu is not None:
+        w_zd = weekly_chan.active_zhongshu.zd
+        if d_sig in {"sell_2", "sell_3"} and close < w_zd:
+            daily_retest_failed = True
+        elif (
+            daily_chan.latest_stroke is not None
+            and daily_chan.latest_stroke.direction == "up"
+            and daily_chan.latest_stroke.high < w_zd
+            and daily_chan.trend_state == "downtrend"
+        ):
+            daily_retest_failed = True
+        elif daily_chan.trend_state == "downtrend" and daily_chan.price_vs_zhongshu == "below_zd" and close < w_zd:
+            daily_retest_failed = True
+
+    strict_weekly_sell3_confirmed = bool(weekly_has_sell3_pressure and daily_retest_failed)
+
+    bullish_weekly = w_sig in {"buy_1", "buy_2", "buy_3"} or weekly_chan.trend_state == "uptrend"
+    bearish_weekly = w_sig in {"sell_1", "sell_2", "sell_3"} or weekly_chan.trend_state == "downtrend"
+    bullish_daily = d_sig in {"buy_1", "buy_2", "buy_3"}
+    bearish_daily = d_sig in {"sell_1", "sell_2", "sell_3"}
+
+    aligned = (bullish_weekly and bullish_daily) or (bearish_weekly and bearish_daily) or strict_weekly_sell3_confirmed
+
+    weekly_context = (
+        f"Weekly {weekly_chan.trend_state}"
+        + (f" (latest: {weekly_chan.latest_signal.label})" if weekly_chan.latest_signal else "")
+        + (f"; near {', '.join(near_smas)}" if near_smas else "")
+    )
+    daily_confirmation = (
+        f"Daily {daily_chan.trend_state}"
+        + (f" (latest: {daily_chan.latest_signal.label})" if daily_chan.latest_signal else "")
+    )
+
+    if strict_weekly_sell3_confirmed:
+        summary = "Strict Weekly 3rd Sell CONFIRMED: price below Weekly ZD with failed Daily retest."
+    elif bullish_weekly and bullish_daily:
+        summary = "Bullish Interval Nesting aligned: Weekly support/uptrend confirmed by Daily Buy signal."
+    elif bearish_weekly and bearish_daily:
+        summary = "Bearish Interval Nesting aligned: Weekly weakness confirmed by Daily Sell signal."
+    elif near_smas and bullish_daily:
+        summary = f"High-value support nest: Daily Buy signal near {', '.join(near_smas)}."
+    else:
+        summary = "No tight Weekly-Daily nesting resonance; follow Weekly macro cap and Daily pivots."
+
+    return IntervalNestingResult(
+        aligned=aligned,
+        summary=summary,
+        weekly_context=weekly_context,
+        daily_confirmation=daily_confirmation,
+        near_weekly_key_smas=near_smas,
+        strict_weekly_sell3_confirmed=strict_weekly_sell3_confirmed,
+    )

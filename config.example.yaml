@@ -1,0 +1,35 @@
+# Chan-Stocks Phase 1 Morning Report Configuration
+watchlist:
+  - symbol: SPY
+    asset_class: core_etf
+  - symbol: MSFT
+    asset_class: individual_stock
+  - symbol: QQQ
+    asset_class: core_etf
+
+data:
+  db_path: data/market_data.db
+  daily_history_years: 8       # 8+ years ensures 200W SMA & Weekly PMO(35,20,10) convergence
+  hourly_history_days: 60      # Recent hourly bars for trade-day timing
+  include_live_bar: true       # Append unfinished session bar in memory (never overwrite SQLite)
+
+indicators:
+  volume_profile_bins: 24      # 12 to 50 horizontal bins
+  daily_visible_bars: 252      # 1-Year Daily window for Volume by Price
+  weekly_visible_bars: 156     # 3-Year Weekly window for Volume by Price
+
+chan:
+  overlap_tolerance_pct: 0.01        # 1.0% inward fuzzy threshold for tiny spikes into ZG/ZD & Buy2/Sell2
+  merge_overlapping_zhongshus: false # Keep consecutive Zhongshus distinct by default (true = macro merge)
+  show_envelope_on_chart: true       # Draw dashed outer [DD, GG] resistance/support envelope
+
+portfolio:
+  strategy_mode: strategy_b    # strategy_a | strategy_b
+  max_individual_stock_pct: 30
+  strict_weekly_sell3_filter: true
+
+reporting:
+  output_dir: reports
+  generate_charts_for: alerts_only  # alerts_only | all | none
+  send_slack: false
+  send_email: false

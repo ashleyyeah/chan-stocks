@@ -1,0 +1,251 @@
+"""Portfolio & Execution Rules Engine (Three-Layer Filter + Strategy A/B)."""
+
+from __future__ import annotations
+
+from chan_stocks.config import PortfolioConfig
+from chan_stocks.models import (
+    AssetClass,
+    ChanTimeframeAnalysis,
+    IndicatorSnapshot,
+    IntervalNestingResult,
+    PivotLevels,
+    PortfolioDirective,
+    RadarStatus,
+)
+
+
+def compute_pivot_levels(
+    weekly_chan: ChanTimeframeAnalysis,
+    daily_chan: ChanTimeframeAnalysis,
+    daily_indicators: IndicatorSnapshot,
+) -> PivotLevels:
+    """Derive exact invalidation, Zhongshu expansion, and breakdown pivot levels."""
+    w_zs = weekly_chan.active_zhongshu
+    d_zs = daily_chan.active_zhongshu
+    daily_poc = daily_indicators.volume_profile.poc if daily_indicators.volume_profile else None
+
+    weekly_zg = w_zs.zg if w_zs else None
+    weekly_zd = w_zs.zd if w_zs else None
+    daily_zg = d_zs.zg if d_zs else None
+    daily_zd = d_zs.zd if d_zs else None
+
+    # Breakdown level: prefer Weekly ZD if above it, else Daily ZD, else 200D SMA
+    close = daily_indicators.close
+    breakdown = None
+    if weekly_zd is not None and close >= weekly_zd:
+        breakdown = weekly_zd
+    elif daily_zd is not None:
+        breakdown = daily_zd
+    elif daily_indicators.sma_200 is not None:
+        breakdown = daily_indicators.sma_200
+
+    # Zhongshu expansion level: ZD to reclaim if below ZD, else ZG breakout level
+    expansion = None
+    if w_zs is not None and close < w_zs.zd:
+        expansion = w_zs.zd
+    elif d_zs is not None and close < d_zs.zd:
+        expansion = d_zs.zd
+    elif d_zs is not None:
+        expansion = d_zs.zg
+    elif w_zs is not None:
+        expansion = w_zs.zg
+
+    # Invalidation level: opposite extreme of the latest Daily stroke or active Zhongshu
+    invalidation = None
+    if daily_chan.latest_stroke is not None:
+        invalidation = daily_chan.latest_stroke.start_price
+    elif d_zs is not None:
+        invalidation = d_zs.dd if close >= d_zs.zd else d_zs.gg
+
+    return PivotLevels(
+        invalidation_level=round(invalidation, 2) if invalidation is not None else None,
+        zhongshu_expansion_level=round(expansion, 2) if expansion is not None else None,
+        breakdown_level=round(breakdown, 2) if breakdown is not None else None,
+        weekly_zg=round(weekly_zg, 2) if weekly_zg is not None else None,
+        weekly_zd=round(weekly_zd, 2) if weekly_zd is not None else None,
+        daily_zg=round(daily_zg, 2) if daily_zg is not None else None,
+        daily_zd=round(daily_zd, 2) if daily_zd is not None else None,
+        daily_poc=round(daily_poc, 2) if daily_poc is not None else None,
+    )
+
+
+def _is_near(price: float, level: float | None, pct: float = 0.02) -> bool:
+    if level is None or level <= 0:
+        return False
+    return abs(price - level) / level <= pct
+
+
+def evaluate_portfolio_rules(
+    symbol: str,
+    asset_class: AssetClass,
+    weekly_chan: ChanTimeframeAnalysis,
+    daily_chan: ChanTimeframeAnalysis,
+    weekly_indicators: IndicatorSnapshot,
+    daily_indicators: IndicatorSnapshot,
+    interval_nesting: IntervalNestingResult,
+    pivots: PivotLevels,
+    config: PortfolioConfig,
+) -> PortfolioDirective:
+    """Evaluate the Three-Layer Filter and generate concrete execution & account-routing guidance."""
+    close = daily_indicators.close
+    w_sig = weekly_chan.latest_signal.signal_type if weekly_chan.latest_signal else None
+    d_sig = daily_chan.latest_signal.signal_type if daily_chan.latest_signal else None
+
+    # --- Layer 1: Signal Layer (Weekly Macro Regime + Strict Weekly 3rd Sell Filter) ---
+    if config.strict_weekly_sell3_filter:
+        if interval_nesting.strict_weekly_sell3_confirmed:
+            macro_regime = "weekly_downtrend"
+        elif weekly_chan.trend_state == "uptrend":
+            macro_regime = "weekly_uptrend"
+        else:
+            macro_regime = "weekly_zhongshu_chop"
+    else:
+        if weekly_chan.trend_state == "downtrend":
+            macro_regime = "weekly_downtrend"
+        elif weekly_chan.trend_state == "uptrend":
+            macro_regime = "weekly_uptrend"
+        else:
+            macro_regime = "weekly_zhongshu_chop"
+
+    max_single = config.max_individual_stock_pct
+
+    if macro_regime == "weekly_uptrend":
+        target_spy = "60%-70%"
+        target_ind = f"0%-{max_single}%"
+        target_sgov = "0%-10%"
+    elif macro_regime == "weekly_zhongshu_chop":
+        target_spy = "40%-60%"
+        target_ind = f"0%-{min(max_single, 10)}%"
+        target_sgov = "30%-50%"
+    else:
+        target_spy = "0%-20%"
+        target_ind = "0%"
+        target_sgov = "80%-100%"
+
+    # --- Action Radar Classification ---
+    radar_status: RadarStatus = "No Signal"
+    if interval_nesting.strict_weekly_sell3_confirmed:
+        radar_status = "Actionable Signal"
+    elif w_sig in {"buy_1", "buy_2", "buy_3", "sell_2", "sell_3"} or d_sig in {"buy_2", "buy_3", "sell_2", "sell_3"}:
+        radar_status = "Actionable Signal"
+    elif (
+        w_sig in {"sell_1", "zhongshu_expansion"}
+        or d_sig in {"buy_1", "sell_1", "zhongshu_expansion"}
+        or _is_near(close, pivots.weekly_zd, 0.025)
+        or _is_near(close, pivots.weekly_zg, 0.025)
+        or _is_near(close, pivots.daily_zd, 0.02)
+        or _is_near(close, pivots.daily_zg, 0.02)
+        or _is_near(close, daily_indicators.sma_200, 0.02)
+        or bool(interval_nesting.near_weekly_key_smas)
+    ):
+        radar_status = "Watchpoint Test"
+
+    # --- Layer 2 & 3: Strategy Mode + Tax-Location Routing ---
+    tax_guidance: list[str] = []
+    guardrail_notes: list[str] = [
+        f"Individual stock allocation cap: <= {max_single}%."
+    ]
+
+    if macro_regime == "weekly_downtrend":
+        if config.strategy_mode == "strategy_a":
+            strategy_action = (
+                f"Defensive tilt (Strategy A): keep 70% core SPY untouched; "
+                f"rotate 30% tactical sleeve to SGOV and continue scheduled DCA only into core."
+            )
+            account_routing = "401(k) / Roth IRA (tactical sleeve to SGOV); leave Taxable core untouched."
+        else:
+            if asset_class == "individual_stock":
+                strategy_action = (
+                    f"Strict Weekly 3rd Sell confirmed — exit {symbol} to 0% and park proceeds in SGOV; "
+                    f"pause equity DCA to stockpile cash for Weekly 1st/2nd Buy."
+                )
+            else:
+                strategy_action = (
+                    f"Strict Weekly 3rd Sell confirmed — move to Defensive Mode (0%-20% SPY / 80%-100% SGOV); "
+                    f"pause equity DCA and stockpile cash for major bottom."
+                )
+            account_routing = "Execute defensive rotation in 401(k) / Roth IRA first; apply tax waterfall in Taxable."
+
+        tax_guidance = [
+            "(a) Shift tax-advantaged accounts (401k / Roth IRA) to SGOV first.",
+            "(b) Turn off DRIP in Taxable and route dividends + new cash to SGOV.",
+            "(c) If trimming Taxable, use Specific ID (long-term high-cost lots) + Tax-Loss Harvesting.",
+            "(d) Consider Collar hedges on large low-basis unrealized gains instead of realizing tax.",
+        ]
+    else:
+        # Non-defensive regimes: determine tactical action from Daily & Weekly signals
+        near_deep_weekly_sma = any(
+            tag.startswith(("120W SMA", "200W SMA")) for tag in interval_nesting.near_weekly_key_smas
+        )
+
+        if asset_class == "individual_stock":
+            account_routing = "401(k) / Roth IRA only (route all individual stock trades to non-taxable accounts)."
+        elif w_sig in {"buy_1", "buy_2", "buy_3"}:
+            account_routing = "Roth IRA + Taxable (low-frequency Weekly signal eligible for Taxable deployment)."
+        else:
+            account_routing = "401(k) / Roth IRA (route Daily SPY/SGOV tactical swings to non-taxable accounts)."
+
+        if w_sig in {"buy_2", "buy_3"}:
+            strategy_action = (
+                f"Weekly {weekly_chan.latest_signal.label if weekly_chan.latest_signal else 'Buy'} confirmed — "
+                f"scale equity exposure toward 65%-70% (cap {symbol} within profile limits)."
+            )
+        elif w_sig == "buy_1" and near_deep_weekly_sma:
+            strategy_action = (
+                f"Weekly 1st Buy near {', '.join(interval_nesting.near_weekly_key_smas)} — "
+                f"add +20% tranche (Roth + Taxable) per conservative scale-in ladder."
+            )
+        elif d_sig == "buy_2":
+            strategy_action = (
+                f"Trigger Daily 2nd Buy — deploy 15%-20% tactical tranche in 401(k) only; "
+                f"invalidation below {pivots.invalidation_level or 'recent low'}."
+            )
+        elif d_sig == "buy_3":
+            strategy_action = (
+                f"Daily 3rd Buy breakout above Daily ZG ({pivots.daily_zg}) — "
+                f"hold/add tactical position in 401(k) while price holds above ZG."
+            )
+        elif d_sig in {"sell_1", "sell_2", "sell_3"}:
+            if d_sig == "sell_1":
+                strategy_action = (
+                    f"Daily 1st Sell (top divergence warning) — do not chase (0% new adds into resistance); "
+                    f"avoid over-selling until Daily 2nd/3rd Sell confirms."
+                )
+            else:
+                strategy_action = (
+                    f"Daily {daily_chan.latest_signal.label if daily_chan.latest_signal else 'Sell'} — "
+                    f"0% new equity adds into resistance; trim tactical sleeve in 401(k)/Roth to SGOV."
+                )
+            tax_guidance.append("Keep short-term trims strictly inside 401(k) / Roth IRA to avoid Taxable churn.")
+        elif weekly_chan.price_vs_zhongshu == "below_zd" and not interval_nesting.strict_weekly_sell3_confirmed:
+            strategy_action = (
+                f"Price below Weekly ZD ({pivots.weekly_zd}) without failed Daily retest yet — "
+                f"Strict Weekly 3rd Sell Filter active (avoid V-bottom whipsaw); watch Daily retest closely."
+            )
+        elif macro_regime == "weekly_zhongshu_chop":
+            strategy_action = (
+                f"Weekly Zhongshu Chop ({pivots.weekly_zd}–{pivots.weekly_zg}) — "
+                f"maintain {target_spy} SPY / {target_sgov} SGOV; swing trade between ZD and ZG in 401(k)."
+            )
+        else:
+            strategy_action = (
+                f"Weekly Uptrend intact — maintain {target_spy} SPY / {target_sgov} SGOV; "
+                f"wait for Daily 2nd/3rd Buy pullback before adding."
+            )
+
+        if config.strategy_mode == "strategy_a":
+            guardrail_notes.append("Strategy A: keep 70% core SPY untouched; confine tactical swings to 30% 401(k) sleeve.")
+        else:
+            guardrail_notes.append("Strategy B: use Zhongshu swings to reduce cost basis; honor strict Weekly 3rd Sell.")
+
+    return PortfolioDirective(
+        radar_status=radar_status,
+        macro_regime=macro_regime,
+        target_spy_pct=target_spy,
+        target_individual_pct=target_ind,
+        target_sgov_pct=target_sgov,
+        account_routing=account_routing,
+        strategy_action=strategy_action,
+        tax_guidance=tax_guidance,
+        guardrail_notes=guardrail_notes,
+    )
