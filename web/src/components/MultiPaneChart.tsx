@@ -175,12 +175,12 @@ const CHAN_LEGEND_SIGNALS: {
   {
     pill: "B2",
     color: "#15803d",
-    label: <>2nd Buy (二买 · higher-low confirm)</>,
+    label: <>2nd Buy (二买 · higher-low pullback)</>,
   },
   {
     pill: "B3",
     color: "#15803d",
-    label: <>3rd Buy (三买 · pullback holds ZG)</>,
+    label: <>3rd Buy (三买 · pullback holds range top)</>,
   },
   {
     pill: "S1",
@@ -190,17 +190,17 @@ const CHAN_LEGEND_SIGNALS: {
   {
     pill: "S2",
     color: "#b91c1c",
-    label: <>2nd Sell (二卖 · lower-high confirm)</>,
+    label: <>2nd Sell (二卖 · lower-high bounce)</>,
   },
   {
     pill: "S3",
     color: "#b91c1c",
-    label: <>3rd Sell (三卖 · rebound fails ZD)</>,
+    label: <>3rd Sell (三卖 · bounce fails below range)</>,
   },
   {
     pill: "Exp",
     color: "#7c3aed",
-    label: <>Expansion (中枢扩展)</>,
+    label: <>Range Expansion (中枢扩展 · re-entered range)</>,
   },
 ];
 
@@ -223,7 +223,7 @@ const CHAN_LEGEND_OVERLAYS: {
     },
     label: (
       <>
-        <strong>ZD–ZG</strong> Core Zhongshu (L1)
+        <strong>ZD–ZG</strong> Core range (中枢 · support–resistance)
       </>
     ),
   },
@@ -236,7 +236,7 @@ const CHAN_LEGEND_OVERLAYS: {
     },
     label: (
       <>
-        <strong>[L2]</strong> 9-stroke upgraded Zhongshu
+        <strong>[L2]</strong> Larger 9-swing range
       </>
     ),
   },
@@ -249,7 +249,7 @@ const CHAN_LEGEND_OVERLAYS: {
     },
     label: (
       <>
-        <strong>DD–GG</strong> Outer envelope
+        <strong>DD–GG</strong> Outer swing extremes
       </>
     ),
   },
@@ -259,7 +259,7 @@ const CHAN_LEGEND_OVERLAYS: {
     style: { borderTop: "1.5px dashed #475569" },
     label: (
       <>
-        <strong>Strokes</strong> (笔)
+        <strong>Strokes (笔)</strong> Confirmed price swings
       </>
     ),
   },
@@ -269,7 +269,7 @@ const CHAN_LEGEND_OVERLAYS: {
     style: { borderTop: "1.5px dashed #7c3aed" },
     label: (
       <>
-        <strong>POC</strong> (Volume Point of Control)
+        <strong>POC</strong> Highest-volume price
       </>
     ),
   },
@@ -279,7 +279,7 @@ const CHAN_LEGEND_OVERLAYS: {
     style: { borderTop: "1.5px dashed #ea580c" },
     label: (
       <>
-        <strong>Watchpoint</strong> (Breakdown level)
+        <strong>Watchpoint</strong> Key breakdown support
       </>
     ),
   },

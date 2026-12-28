@@ -567,7 +567,7 @@ def classify_chan_signals(
             signals.append(
                 ChanSignal(
                     signal_type="buy_1",
-                    label="Buy 1 (一买)",
+                    label="1st Buy (一买 · Bottom Divergence)",
                     timestamp=div.timestamp,
                     price=div.price,
                     stroke_index=leave_idx,
@@ -591,7 +591,7 @@ def classify_chan_signals(
                     signals.append(
                         ChanSignal(
                             signal_type="buy_2",
-                            label="Buy 2 (二买)",
+                            label="2nd Buy (二买 · Higher-Low Pullback)",
                             timestamp=pullback.end_timestamp,
                             price=pullback.low,
                             stroke_index=pullback.index,
@@ -602,7 +602,7 @@ def classify_chan_signals(
             signals.append(
                 ChanSignal(
                     signal_type="sell_1",
-                    label="Sell 1 (一卖)",
+                    label="1st Sell (一卖 · Top Divergence)",
                     timestamp=div.timestamp,
                     price=div.price,
                     stroke_index=leave_idx,
@@ -626,7 +626,7 @@ def classify_chan_signals(
                     signals.append(
                         ChanSignal(
                             signal_type="sell_2",
-                            label="Sell 2 (二卖)",
+                            label="2nd Sell (二卖 · Lower-High Bounce)",
                             timestamp=rebound.end_timestamp,
                             price=rebound.high,
                             stroke_index=rebound.index,
@@ -657,7 +657,7 @@ def classify_chan_signals(
             signals.append(
                 ChanSignal(
                     signal_type="buy_3",
-                    label="Buy 3 (三买)",
+                    label="3rd Buy (三买 · Breakout Pullback)",
                     timestamp=retest.end_timestamp,
                     price=retest.low,
                     stroke_index=retest.index,
@@ -676,7 +676,7 @@ def classify_chan_signals(
                         signals.append(
                             ChanSignal(
                                 signal_type="zhongshu_expansion",
-                                label="Zhongshu Expansion (中枢扩展)",
+                                label="Range Expansion (中枢扩展)",
                                 timestamp=later.end_timestamp,
                                 price=later.low,
                                 stroke_index=later.index,
@@ -697,7 +697,7 @@ def classify_chan_signals(
             signals.append(
                 ChanSignal(
                     signal_type="sell_3",
-                    label="Sell 3 (三卖)",
+                    label="3rd Sell (三卖 · Breakdown Rejection)",
                     timestamp=retest.end_timestamp,
                     price=retest.high,
                     stroke_index=retest.index,
@@ -716,7 +716,7 @@ def classify_chan_signals(
                         signals.append(
                             ChanSignal(
                                 signal_type="zhongshu_expansion",
-                                label="Zhongshu Expansion (中枢扩展)",
+                                label="Range Expansion (中枢扩展)",
                                 timestamp=later.end_timestamp,
                                 price=later.high,
                                 stroke_index=later.index,
@@ -735,7 +735,7 @@ def classify_chan_signals(
                 signals.append(
                     ChanSignal(
                         signal_type="zhongshu_expansion",
-                        label="Zhongshu Expansion (中枢扩展)",
+                        label="Range Expansion (中枢扩展)",
                         timestamp=curr_zs.end_timestamp,
                         price=curr_zs.zg,
                         stroke_index=curr_zs.end_stroke_index,
@@ -926,26 +926,39 @@ def evaluate_interval_nesting(
 
     aligned = (bullish_weekly and bullish_daily) or (bearish_weekly and bearish_daily) or strict_weekly_sell3_confirmed
 
+    trend_labels = {
+        "uptrend": "uptrend",
+        "zhongshu_chop": "sideways range",
+        "downtrend": "downtrend",
+    }
+    weekly_trend_text = trend_labels.get(weekly_chan.trend_state, weekly_chan.trend_state)
+    daily_trend_text = trend_labels.get(daily_chan.trend_state, daily_chan.trend_state)
+
     weekly_context = (
-        f"Weekly {weekly_chan.trend_state}"
-        + (f" (latest: {weekly_chan.latest_signal.label})" if weekly_chan.latest_signal else "")
-        + (f"; near {', '.join(near_smas)}" if near_smas else "")
+        f"Weekly trend: {weekly_trend_text}"
+        + (f" (latest signal: {weekly_chan.latest_signal.label})" if weekly_chan.latest_signal else "")
+        + (f"; price is near {', '.join(near_smas)}" if near_smas else "")
     )
     daily_confirmation = (
-        f"Daily {daily_chan.trend_state}"
-        + (f" (latest: {daily_chan.latest_signal.label})" if daily_chan.latest_signal else "")
+        f"Daily trend: {daily_trend_text}"
+        + (f" (latest signal: {daily_chan.latest_signal.label})" if daily_chan.latest_signal else "")
     )
 
     if strict_weekly_sell3_confirmed:
-        summary = "Strict Weekly 3rd Sell CONFIRMED: price below Weekly ZD with failed Daily retest."
+        summary = (
+            "Weekly breakdown confirmed: price fell below weekly range support and failed its daily bounce."
+        )
     elif bullish_weekly and bullish_daily:
-        summary = "Bullish Interval Nesting aligned: Weekly support/uptrend confirmed by Daily Buy signal."
+        summary = "Bullish alignment: weekly uptrend/support is backed by a daily buy signal."
     elif bearish_weekly and bearish_daily:
-        summary = "Bearish Interval Nesting aligned: Weekly weakness confirmed by Daily Sell signal."
+        summary = "Bearish alignment: weekly weakness is confirmed by a daily sell signal."
     elif near_smas and bullish_daily:
-        summary = f"High-value support nest: Daily Buy signal near {', '.join(near_smas)}."
+        summary = f"Strong support zone: daily buy signal near {', '.join(near_smas)}."
     else:
-        summary = "No tight Weekly-Daily nesting resonance; follow Weekly macro cap and Daily pivots."
+        summary = (
+            "Weekly and daily trends aren't aligned yet — follow the weekly position cap and watch the "
+            "daily support/resistance levels."
+        )
 
     return IntervalNestingResult(
         aligned=aligned,

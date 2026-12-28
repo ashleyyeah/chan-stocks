@@ -26,8 +26,8 @@ const RADAR_BADGE: Record<string, string> = {
 
 const REGIME_LABEL: Record<string, string> = {
   weekly_uptrend: "Weekly Uptrend",
-  weekly_zhongshu_chop: "Weekly Zhongshu Chop",
-  weekly_downtrend: "Weekly Downtrend",
+  weekly_zhongshu_chop: "Weekly Sideways Range",
+  weekly_downtrend: "Weekly Downtrend (Defensive)",
 };
 
 function fmtPrice(v: number | null | undefined): string {
@@ -39,7 +39,7 @@ function ZhongshuRow({ label, zs }: { label: string; zs: Zhongshu | null }) {
     return (
       <div className="row" style={{ fontSize: 12 }}>
         <strong>{label}:</strong>
-        <span className="muted">no active Zhongshu</span>
+        <span className="muted">no active range</span>
       </div>
     );
   }
@@ -47,13 +47,16 @@ function ZhongshuRow({ label, zs }: { label: string; zs: Zhongshu | null }) {
     <div className="row" style={{ fontSize: 12, gap: 6 }}>
       <strong>{label}:</strong>
       <span className="mono">
-        ZD {zs.zd.toFixed(2)} – ZG {zs.zg.toFixed(2)}
+        Support {zs.zd.toFixed(2)} – Resistance {zs.zg.toFixed(2)}
       </span>
+      <span className="muted mono">ZD–ZG</span>
       <span className="muted mono">
-        DD {zs.dd.toFixed(2)} / GG {zs.gg.toFixed(2)}
+        Outer {zs.dd.toFixed(2)}–{zs.gg.toFixed(2)}
       </span>
-      <span className="badge neutral">[L{zs.level}]</span>
-      <span className="muted">{zs.stroke_count} strokes</span>
+      <span className="badge neutral">
+        {zs.level >= 2 ? "L2 (9-swing)" : "L1"}
+      </span>
+      <span className="muted">{zs.stroke_count} swings</span>
     </div>
   );
 }
@@ -153,9 +156,9 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
         )}
       </div>
 
-      {/* ---- Zhongshu summaries ---- */}
+      {/* ---- Consolidation range summaries ---- */}
       <div className="card">
-        <div className="card-title">Zhongshu (中枢)</div>
+        <div className="card-title">Consolidation Ranges (中枢)</div>
         <div className="stack" style={{ gap: 4 }}>
           <ZhongshuRow label="Weekly" zs={analysis.weekly_chan.active_zhongshu} />
           <ZhongshuRow label="Daily" zs={analysis.daily_chan.active_zhongshu} />
@@ -175,15 +178,15 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
         </div>
       </div>
 
-      {/* ---- Interval nesting ---- */}
+      {/* ---- Multi-timeframe alignment ---- */}
       <div className="card">
-        <div className="card-title">Interval Nesting (区间套)</div>
+        <div className="card-title">Multi-Timeframe Alignment (区间套)</div>
         <div className="stack" style={{ fontSize: 12, gap: 4 }}>
           <div className="row">
             <span
               className={nesting.aligned ? "badge up" : "badge neutral"}
             >
-              {nesting.aligned ? "Aligned" : "Not Aligned"}
+              {nesting.aligned ? "Weekly + Daily Aligned" : "Mixed Timeframes"}
             </span>
             <span
               className={
@@ -191,8 +194,8 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
               }
             >
               {nesting.strict_weekly_sell3_confirmed
-                ? "Strict Weekly 3rd Sell ✓"
-                : "No Strict Weekly 3rd Sell"}
+                ? "Weekly Breakdown Confirmed"
+                : "No Weekly Breakdown"}
             </span>
           </div>
           <div>{nesting.summary}</div>
@@ -213,15 +216,18 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
           <tbody>
             {(
               [
-                ["Invalidation", pivots.invalidation_level],
-                ["Expansion", pivots.zhongshu_expansion_level],
-                ["Breakdown", pivots.breakdown_level],
-                ["POC (Daily)", pivots.daily_poc],
+                ["Invalidation", "setup breaks below", pivots.invalidation_level],
+                ["Range Re-entry", "back inside range", pivots.zhongshu_expansion_level],
+                ["Watchpoint", "key support level", pivots.breakdown_level],
+                ["Volume POC (Daily)", "highest-volume price", pivots.daily_poc],
               ] as const
-            ).map(([label, value]) => (
+            ).map(([label, hint, value]) => (
               <tr key={label}>
-                <td className="muted" style={{ padding: "2px 0" }}>
+                <td style={{ padding: "2px 0" }}>
                   {label}
+                  <div className="muted" style={{ fontSize: 11 }}>
+                    {hint}
+                  </div>
                 </td>
                 <td className="mono" style={{ textAlign: "right" }}>
                   {fmtPrice(value)}

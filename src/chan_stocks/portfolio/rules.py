@@ -69,6 +69,11 @@ def compute_pivot_levels(
     )
 
 
+def _fmt_level(value: float | None) -> str:
+    """Format a pivot level for user-facing text (plain English friendly)."""
+    return f"{value:.2f}" if value is not None else "the nearby level"
+
+
 def _is_near(price: float, level: float | None, pct: float = 0.02) -> bool:
     if level is None or level <= 0:
         return False
@@ -149,22 +154,30 @@ def evaluate_portfolio_rules(
     if macro_regime == "weekly_downtrend":
         if config.strategy_mode == "strategy_a":
             strategy_action = (
-                f"Defensive tilt (Strategy A): keep 70% core SPY untouched; "
-                f"rotate 30% tactical sleeve to SGOV and continue scheduled DCA only into core."
+                f"Defensive mode (Strategy A): keep 70% core SPY untouched; "
+                f"move the 30% tactical sleeve into SGOV (short-term Treasury ETF) and keep scheduled "
+                f"contributions going into the core position only."
             )
-            account_routing = "401(k) / Roth IRA (tactical sleeve to SGOV); leave Taxable core untouched."
+            account_routing = (
+                "Make defensive changes inside your 401(k) / Roth IRA first; "
+                "leave the long-term taxable holdings alone."
+            )
         else:
             if asset_class == "individual_stock":
                 strategy_action = (
-                    f"Strict Weekly 3rd Sell confirmed — exit {symbol} to 0% and park proceeds in SGOV; "
-                    f"pause equity DCA to stockpile cash for Weekly 1st/2nd Buy."
+                    f"Weekly breakdown confirmed — exit {symbol} to 0% and hold the proceeds in SGOV "
+                    f"(short-term Treasury ETF); pause stock purchases so cash builds up for a future "
+                    f"1st/2nd Buy signal."
                 )
             else:
                 strategy_action = (
-                    f"Strict Weekly 3rd Sell confirmed — move to Defensive Mode (0%-20% SPY / 80%-100% SGOV); "
-                    f"pause equity DCA and stockpile cash for major bottom."
+                    f"Weekly breakdown confirmed — switch to Defensive Mode (0%-20% SPY / 80%-100% SGOV); "
+                    f"pause stock purchases and build up cash while waiting for a major bottom."
                 )
-            account_routing = "Execute defensive rotation in 401(k) / Roth IRA first; apply tax waterfall in Taxable."
+            account_routing = (
+                "Make the defensive move inside your 401(k) / Roth IRA first; "
+                "follow the tax-order rules when selling in the taxable account."
+            )
 
         tax_guidance = [
             "(a) Shift tax-advantaged accounts (401k / Roth IRA) to SGOV first.",
@@ -179,64 +192,80 @@ def evaluate_portfolio_rules(
         )
 
         if asset_class == "individual_stock":
-            account_routing = "401(k) / Roth IRA only (route all individual stock trades to non-taxable accounts)."
+            account_routing = (
+                "Trade individual stocks in a 401(k) / Roth IRA only — keep them out of the taxable account."
+            )
         elif w_sig in {"buy_1", "buy_2", "buy_3"}:
-            account_routing = "Roth IRA + Taxable (low-frequency Weekly signal eligible for Taxable deployment)."
+            account_routing = (
+                "Use your Roth IRA plus the taxable account — weekly signals are slow enough that "
+                "taxable trades are acceptable here."
+            )
         else:
-            account_routing = "401(k) / Roth IRA (route Daily SPY/SGOV tactical swings to non-taxable accounts)."
+            account_routing = (
+                "Trade daily SPY/SGOV moves in your 401(k) / Roth IRA — keep short-term trades out of "
+                "the taxable account."
+            )
 
         if w_sig in {"buy_2", "buy_3"}:
             strategy_action = (
                 f"Weekly {weekly_chan.latest_signal.label if weekly_chan.latest_signal else 'Buy'} confirmed — "
-                f"scale equity exposure toward 65%-70% (cap {symbol} within profile limits)."
+                f"raise stock exposure toward 65%-70% (keep any {symbol} position within your profile limits)."
             )
         elif w_sig == "buy_1" and near_deep_weekly_sma:
             strategy_action = (
-                f"Weekly 1st Buy near {', '.join(interval_nesting.near_weekly_key_smas)} — "
-                f"add +20% tranche (Roth + Taxable) per conservative scale-in ladder."
+                f"Weekly 1st Buy signal near {', '.join(interval_nesting.near_weekly_key_smas)} — "
+                f"add a +20% tranche in Roth + taxable, following the conservative scale-in plan."
             )
         elif d_sig == "buy_2":
             strategy_action = (
-                f"Trigger Daily 2nd Buy — deploy 15%-20% tactical tranche in 401(k) only; "
-                f"invalidation below {pivots.invalidation_level or 'recent low'}."
+                f"Daily 2nd Buy (higher-low pullback) triggered — deploy a 15%-20% tactical tranche in the "
+                f"401(k) only; exit if price falls below {_fmt_level(pivots.invalidation_level)}."
             )
         elif d_sig == "buy_3":
             strategy_action = (
-                f"Daily 3rd Buy breakout above Daily ZG ({pivots.daily_zg}) — "
-                f"hold/add tactical position in 401(k) while price holds above ZG."
+                f"Daily 3rd Buy (breakout pullback above {_fmt_level(pivots.daily_zg)}) — "
+                f"hold or add tactical position in 401(k) while price stays above range resistance."
             )
         elif d_sig in {"sell_1", "sell_2", "sell_3"}:
             if d_sig == "sell_1":
                 strategy_action = (
-                    f"Daily 1st Sell (top divergence warning) — do not chase (0% new adds into resistance); "
-                    f"avoid over-selling until Daily 2nd/3rd Sell confirms."
+                    "Daily 1st Sell (momentum weakening at new high) — don't chase here; "
+                    "wait for a confirmed 2nd/3rd Sell before trimming aggressively."
                 )
             else:
                 strategy_action = (
                     f"Daily {daily_chan.latest_signal.label if daily_chan.latest_signal else 'Sell'} — "
-                    f"0% new equity adds into resistance; trim tactical sleeve in 401(k)/Roth to SGOV."
+                    f"avoid new buys into resistance; trim tactical sleeve to SGOV in 401(k)/Roth."
                 )
             tax_guidance.append("Keep short-term trims strictly inside 401(k) / Roth IRA to avoid Taxable churn.")
         elif weekly_chan.price_vs_zhongshu == "below_zd" and not interval_nesting.strict_weekly_sell3_confirmed:
             strategy_action = (
-                f"Price below Weekly ZD ({pivots.weekly_zd}) without failed Daily retest yet — "
-                f"Strict Weekly 3rd Sell Filter active (avoid V-bottom whipsaw); watch Daily retest closely."
+                f"Price slipped below weekly support ({_fmt_level(pivots.weekly_zd)}), but hasn't failed a "
+                f"daily bounce yet — hold off on panic-selling (avoids V-bottom whipsaws) and watch the next "
+                f"daily bounce closely."
             )
         elif macro_regime == "weekly_zhongshu_chop":
+            zd = _fmt_level(pivots.weekly_zd)
+            zg = _fmt_level(pivots.weekly_zg)
             strategy_action = (
-                f"Weekly Zhongshu Chop ({pivots.weekly_zd}–{pivots.weekly_zg}) — "
-                f"maintain {target_spy} SPY / {target_sgov} SGOV; swing trade between ZD and ZG in 401(k)."
+                f"Sideways weekly range ({zd}–{zg}) — hold {target_spy} SPY / {target_sgov} SGOV; "
+                f"buy dips near support ({zd}) and trim bounces near resistance ({zg}) in 401(k)."
             )
         else:
             strategy_action = (
-                f"Weekly Uptrend intact — maintain {target_spy} SPY / {target_sgov} SGOV; "
-                f"wait for Daily 2nd/3rd Buy pullback before adding."
+                f"Weekly uptrend intact — hold {target_spy} SPY / {target_sgov} SGOV; "
+                f"wait for a daily pullback (2nd or 3rd Buy) before adding."
             )
 
         if config.strategy_mode == "strategy_a":
-            guardrail_notes.append("Strategy A: keep 70% core SPY untouched; confine tactical swings to 30% 401(k) sleeve.")
+            guardrail_notes.append(
+                "Strategy A rule: keep 70% core SPY untouched; confine active trading to the 30% 401(k) sleeve."
+            )
         else:
-            guardrail_notes.append("Strategy B: use Zhongshu swings to reduce cost basis; honor strict Weekly 3rd Sell.")
+            guardrail_notes.append(
+                "Strategy B rule: use range swings (buy dips near support, sell bounces near resistance) "
+                "to lower your cost basis; always honor the strict weekly breakdown rule."
+            )
 
     return PortfolioDirective(
         radar_status=radar_status,
