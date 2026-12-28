@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import {
   CandlestickSeries,
@@ -157,6 +158,132 @@ const CHAN_TOGGLE_LABELS: Record<keyof ChanOverlayOptions, string> = {
   showStrokes: "Strokes",
   showSignals: "Signals",
 };
+
+// Signal pills for the Chan Theory legend. Colors mirror the canvas overlay
+// constants in chanOverlayPrimitive.ts (BUY_COLOR / SELL_COLOR /
+// EXPANSION_COLOR).
+const CHAN_LEGEND_SIGNALS: {
+  pill: string;
+  color: string;
+  label: ReactNode;
+}[] = [
+  {
+    pill: "B1",
+    color: "#15803d",
+    label: <>1st Buy (一买 · bottom divergence)</>,
+  },
+  {
+    pill: "B2",
+    color: "#15803d",
+    label: <>2nd Buy (二买 · higher-low confirm)</>,
+  },
+  {
+    pill: "B3",
+    color: "#15803d",
+    label: <>3rd Buy (三买 · pullback holds ZG)</>,
+  },
+  {
+    pill: "S1",
+    color: "#b91c1c",
+    label: <>1st Sell (一卖 · top divergence)</>,
+  },
+  {
+    pill: "S2",
+    color: "#b91c1c",
+    label: <>2nd Sell (二卖 · lower-high confirm)</>,
+  },
+  {
+    pill: "S3",
+    color: "#b91c1c",
+    label: <>3rd Sell (三卖 · rebound fails ZD)</>,
+  },
+  {
+    pill: "Exp",
+    color: "#7c3aed",
+    label: <>Expansion (中枢扩展)</>,
+  },
+];
+
+// Structural overlay swatches for the Chan Theory legend. Box styles mirror
+// the Zhongshu box / envelope drawing in chanOverlayPrimitive.ts; line
+// styles mirror the price-line colors (Watchpoint #ea580c) and overlay
+// strokes.
+const CHAN_LEGEND_OVERLAYS: {
+  id: string;
+  kind: "box" | "line";
+  style: CSSProperties;
+  label: ReactNode;
+}[] = [
+  {
+    id: "zd-zg",
+    kind: "box",
+    style: {
+      background: "rgba(37, 99, 235, 0.14)",
+      border: "1.5px solid #2563eb",
+    },
+    label: (
+      <>
+        <strong>ZD–ZG</strong> Core Zhongshu (L1)
+      </>
+    ),
+  },
+  {
+    id: "l2",
+    kind: "box",
+    style: {
+      background: "rgba(124, 58, 237, 0.16)",
+      border: "1.5px solid #7c3aed",
+    },
+    label: (
+      <>
+        <strong>[L2]</strong> 9-stroke upgraded Zhongshu
+      </>
+    ),
+  },
+  {
+    id: "dd-gg",
+    kind: "box",
+    style: {
+      background: "rgba(147, 197, 253, 0.08)",
+      border: "1px dashed rgba(37, 99, 235, 0.65)",
+    },
+    label: (
+      <>
+        <strong>DD–GG</strong> Outer envelope
+      </>
+    ),
+  },
+  {
+    id: "strokes",
+    kind: "line",
+    style: { borderTop: "1.5px dashed #475569" },
+    label: (
+      <>
+        <strong>Strokes</strong> (笔)
+      </>
+    ),
+  },
+  {
+    id: "poc",
+    kind: "line",
+    style: { borderTop: "1.5px dashed #7c3aed" },
+    label: (
+      <>
+        <strong>POC</strong> (Volume Point of Control)
+      </>
+    ),
+  },
+  {
+    id: "watchpoint",
+    kind: "line",
+    style: { borderTop: "1.5px dashed #ea580c" },
+    label: (
+      <>
+        <strong>Watchpoint</strong> (Breakdown level)
+      </>
+    ),
+  },
+];
 
 export default function MultiPaneChart({
   symbol,
@@ -537,6 +664,7 @@ export default function MultiPaneChart({
   }, [bars, chan]);
 
   // ---------- Chan overlay option toggles ----------
+  const [showLegend, setShowLegend] = useState(true);
   const [chanToggles, setChanToggles] = useState<ChanOverlayOptions>({
     showBoxes: true,
     showStrokes: true,
@@ -773,6 +901,25 @@ export default function MultiPaneChart({
             </button>
           ),
         )}
+        <button
+          type="button"
+          aria-pressed={showLegend}
+          onClick={() => setShowLegend((v) => !v)}
+          style={{
+            border: "1px solid",
+            borderColor: showLegend ? "#2563eb" : "#cbd5e1",
+            background: showLegend ? "rgba(37, 99, 235, 0.1)" : "#f8fafc",
+            color: showLegend ? "#1d4ed8" : "#64748b",
+            borderRadius: 999,
+            padding: "1px 10px",
+            fontSize: 11,
+            fontWeight: 600,
+            lineHeight: 1.4,
+            cursor: "pointer",
+          }}
+        >
+          Legend
+        </button>
       </div>
       <div style={{ position: "relative" }}>
         <div
@@ -793,6 +940,77 @@ export default function MultiPaneChart({
           </div>
         ))}
       </div>
+      {showLegend && (
+        <div
+          style={{
+            marginTop: 8,
+            padding: "8px 10px",
+            background: "#f8fafc",
+            border: "1px solid #e2e8f0",
+            borderRadius: 6,
+            fontSize: 11,
+            lineHeight: 1.4,
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 12px" }}>
+            {CHAN_LEGEND_SIGNALS.map((item) => (
+              <span
+                key={item.pill}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                }}
+              >
+                <span
+                  style={{
+                    background: item.color,
+                    color: "#ffffff",
+                    fontWeight: 700,
+                    padding: "1px 5px",
+                    borderRadius: 3,
+                    fontSize: 10,
+                    lineHeight: 1.4,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {item.pill}
+                </span>
+                <span>{item.label}</span>
+              </span>
+            ))}
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px" }}>
+            {CHAN_LEGEND_OVERLAYS.map((item) => (
+              <span
+                key={item.id}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                }}
+              >
+                {item.kind === "box" ? (
+                  <span
+                    style={{
+                      width: 12,
+                      height: 10,
+                      flexShrink: 0,
+                      ...item.style,
+                    }}
+                  />
+                ) : (
+                  <span style={{ width: 14, flexShrink: 0, ...item.style }} />
+                )}
+                <span>{item.label}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
