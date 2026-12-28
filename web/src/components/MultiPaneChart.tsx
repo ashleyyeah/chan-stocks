@@ -8,7 +8,14 @@
  *    Slow Stochastic, StochRSI) created via the native v5 `paneIndex` API.
  */
 
-import { useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   CandlestickSeries,
   ColorType,
@@ -29,6 +36,11 @@ import type {
   Timeframe,
 } from "@/lib/api";
 import { VolumeProfilePrimitive } from "@/lib/volumeProfilePrimitive";
+import { ThresholdFillPrimitive } from "@/lib/thresholdFillPrimitive";
+import {
+  ChanOverlayPrimitive,
+  type ChanOverlayOptions,
+} from "@/lib/chanOverlayPrimitive";
 
 interface MultiPaneChartProps {
   symbol: string;
@@ -60,6 +72,11 @@ interface ChartRefs {
   stochD: ISeriesApi<"Line">;
   stochRsi: ISeriesApi<"Line">;
   vp: VolumeProfilePrimitive;
+  chanOverlay: ChanOverlayPrimitive;
+  rsiFill: ThresholdFillPrimitive;
+  cciFill: ThresholdFillPrimitive;
+  stochFill: ThresholdFillPrimitive;
+  stochRsiFill: ThresholdFillPrimitive;
 }
 
 function toChartTime(value: string | number): Time {
@@ -79,7 +96,67 @@ function extractLineData(
   return out;
 }
 
+function lastOf(
+  points: IndicatorPoint[],
+  key: NumericIndicatorKey,
+): number | null {
+  for (let i = points.length - 1; i >= 0; i--) {
+    const v = points[i][key];
+    if (v != null && Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
+function fmt(v: number | null, digits = 2): string {
+  return v == null ? "—" : v.toFixed(digits);
+}
+
+// Stretch factors of the seven chart panes (Pane 0 main + six indicator panes).
+const PANE_STRETCH_FACTORS = [4.5, 1, 1, 1, 1, 1, 1] as const;
+
+/**
+ * Proportional fallback for the Pane 1-6 top offsets, used before the chart
+ * layout settles (pane `getHeight()` still reports 0). Reserves ~28px for the
+ * bottom time axis.
+ */
+function fallbackPaneTops(height: number): number[] {
+  const total = Math.max(100, height - 28);
+  const sum = PANE_STRETCH_FACTORS.reduce((acc, f) => acc + f, 0);
+  const tops: number[] = [];
+  let cumulative = 0;
+  for (let i = 1; i <= 6; i++) {
+    cumulative += (PANE_STRETCH_FACTORS[i - 1] / sum) * total;
+    tops.push(cumulative);
+  }
+  return tops;
+}
+
+// Compact StockCharts-style badge for the per-pane overlay labels.
+const PANE_OVERLAY_STYLE: CSSProperties = {
+  position: "absolute",
+  left: 6,
+  zIndex: 2,
+  pointerEvents: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "1px 6px",
+  borderRadius: 3,
+  background: "rgba(255, 255, 255, 0.85)",
+  color: "#0f172a",
+  fontSize: 10.5,
+  lineHeight: 1.2,
+  whiteSpace: "nowrap",
+};
+
 const MA_LINE_OPTS = { priceLineVisible: false, lastValueVisible: false } as const;
+
+// Compact Chan-overlay toggle buttons in the header legend strip.
+const CHAN_TOGGLE_LABELS: Record<keyof ChanOverlayOptions, string> = {
+  showBoxes: "Boxes",
+  showStrokes: "Strokes",
+  showSignals: "Signals",
+};
 
 export default function MultiPaneChart({
   symbol,
@@ -93,6 +170,46 @@ export default function MultiPaneChart({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const refsRef = useRef<ChartRefs | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  // Top offsets (px, relative to the chart container) of Panes 1-6, used to
+  // position the StockCharts-style overlay labels.
+  const [paneTops, setPaneTops] = useState<number[]>(() =>
+    fallbackPaneTops(height),
+  );
+
+  const syncPaneTops = useCallback(() => {
+    const chart = refsRef.current?.chart;
+    if (!chart) return;
+    const panes = chart.panes();
+
+    // The top of Pane i (1..6) is the sum of the heights of Panes 0..i-1,
+    // plus one 1px pane separator per boundary above it.
+    let usable = panes.length >= 7;
+    const heights: number[] = [];
+    for (let j = 0; j < 6 && usable; j++) {
+      const h = panes[j]?.getHeight?.() ?? 0;
+      if (!Number.isFinite(h) || h <= 0) usable = false;
+      else heights.push(h);
+    }
+
+    let next: number[];
+    if (usable) {
+      next = [];
+      let cumulative = 0;
+      for (let j = 0; j < 6; j++) {
+        cumulative += heights[j] + 1; // +1px separator above Pane j+1
+        next.push(cumulative);
+      }
+    } else {
+      next = fallbackPaneTops(height);
+    }
+
+    setPaneTops((prev) =>
+      prev.length === next.length &&
+      prev.every((v, idx) => Math.abs(v - next[idx]) < 0.5)
+        ? prev
+        : next,
+    );
+  }, [height]);
 
   // ---------- chart creation (mount once) ----------
   useEffect(() => {
@@ -168,6 +285,10 @@ export default function MultiPaneChart({
     // Volume profile attached to the candlestick series.
     const vp = new VolumeProfilePrimitive(24);
     candle.attachPrimitive(vp);
+
+    // Chan Theory overlay (Zhongshu boxes, strokes, B/S signals) on Pane 0.
+    const chanOverlay = new ChanOverlayPrimitive();
+    candle.attachPrimitive(chanOverlay);
 
     // --- Pane 1: PMO(35,20,10) ---
     const pmo = chart.addSeries(
@@ -255,6 +376,20 @@ export default function MultiPaneChart({
       { color: "#d97706", lineWidth: 1, ...MA_LINE_OPTS },
       5,
     );
+    stochK.createPriceLine({
+      price: 80,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "80",
+    });
+    stochK.createPriceLine({
+      price: 20,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "20",
+    });
 
     // --- Pane 6: StochRSI(14) with 0.2/0.8 references ---
     const stochRsi = chart.addSeries(
@@ -276,6 +411,17 @@ export default function MultiPaneChart({
       lineStyle: LineStyle.Dashed,
       title: "0.2",
     });
+
+    // StockCharts-style overbought/oversold threshold fills on the
+    // oscillator panes (RSI, CCI, Slow Stoch %K, StochRSI).
+    const rsiFill = new ThresholdFillPrimitive({ upper: 70, lower: 30 });
+    rsi.attachPrimitive(rsiFill);
+    const cciFill = new ThresholdFillPrimitive({ upper: 100, lower: -100 });
+    cci.attachPrimitive(cciFill);
+    const stochFill = new ThresholdFillPrimitive({ upper: 80, lower: 20 });
+    stochK.attachPrimitive(stochFill);
+    const stochRsiFill = new ThresholdFillPrimitive({ upper: 0.8, lower: 0.2 });
+    stochRsi.attachPrimitive(stochRsiFill);
 
     // Give the main pane most of the vertical space; sub-panes share the rest.
     const panes = chart.panes();
@@ -307,6 +453,11 @@ export default function MultiPaneChart({
       stochD,
       stochRsi,
       vp,
+      chanOverlay,
+      rsiFill,
+      cciFill,
+      stochFill,
+      stochRsiFill,
     };
 
     const observer = new ResizeObserver((entries) => {
@@ -316,10 +467,15 @@ export default function MultiPaneChart({
           width: Math.max(200, Math.floor(width)),
         });
       }
+      syncPaneTops();
     });
     observer.observe(el);
 
+    // Measure pane tops once the first layout has settled.
+    const rafId = requestAnimationFrame(() => syncPaneTops());
+
     return () => {
+      cancelAnimationFrame(rafId);
       observer.disconnect();
       priceLinesRef.current = [];
       refsRef.current = null;
@@ -331,7 +487,9 @@ export default function MultiPaneChart({
   // ---------- height updates ----------
   useEffect(() => {
     refsRef.current?.chart.applyOptions({ height });
-  }, [height]);
+    const rafId = requestAnimationFrame(() => syncPaneTops());
+    return () => cancelAnimationFrame(rafId);
+  }, [height, syncPaneTops]);
 
   // ---------- candle + volume profile data ----------
   useEffect(() => {
@@ -373,6 +531,26 @@ export default function MultiPaneChart({
     }
   }, [bars]);
 
+  // ---------- Chan overlay data ----------
+  useEffect(() => {
+    refsRef.current?.chanOverlay.setData(bars, chan);
+  }, [bars, chan]);
+
+  // ---------- Chan overlay option toggles ----------
+  const [chanToggles, setChanToggles] = useState<ChanOverlayOptions>({
+    showBoxes: true,
+    showStrokes: true,
+    showSignals: true,
+  });
+
+  const toggleChanOverlay = useCallback((key: keyof ChanOverlayOptions) => {
+    setChanToggles((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  useEffect(() => {
+    refsRef.current?.chanOverlay.setOptions(chanToggles);
+  }, [chanToggles]);
+
   // ---------- indicator line data ----------
   useEffect(() => {
     const refs = refsRef.current;
@@ -400,12 +578,22 @@ export default function MultiPaneChart({
     refs.macd.setData(extractLineData(series, "macd"));
     refs.macdSignal.setData(extractLineData(series, "macd_signal"));
 
-    refs.rsi.setData(extractLineData(series, "rsi_14"));
-    refs.cci.setData(extractLineData(series, "cci_20"));
+    const rsiData = extractLineData(series, "rsi_14");
+    refs.rsi.setData(rsiData);
+    refs.rsiFill.setData(rsiData);
 
-    refs.stochK.setData(extractLineData(series, "slow_stoch_k"));
+    const cciData = extractLineData(series, "cci_20");
+    refs.cci.setData(cciData);
+    refs.cciFill.setData(cciData);
+
+    const stochKData = extractLineData(series, "slow_stoch_k");
+    refs.stochK.setData(stochKData);
+    refs.stochFill.setData(stochKData);
     refs.stochD.setData(extractLineData(series, "slow_stoch_d"));
-    refs.stochRsi.setData(extractLineData(series, "stoch_rsi_14"));
+
+    const stochRsiData = extractLineData(series, "stoch_rsi_14");
+    refs.stochRsi.setData(stochRsiData);
+    refs.stochRsiFill.setData(stochRsiData);
   }, [series]);
 
   // ---------- Zhongshu & Watchpoint price lines ----------
@@ -460,25 +648,75 @@ export default function MultiPaneChart({
     let close: number | null = null;
     if (lastBar && lastBar.close != null) close = lastBar.close;
 
-    const lastOf = (key: NumericIndicatorKey): number | null => {
-      for (let i = series.length - 1; i >= 0; i--) {
-        const v = series[i][key];
-        if (v != null && Number.isFinite(v)) return v;
-      }
-      return null;
-    };
-
-    const fmt = (v: number | null, digits = 2): string =>
-      v == null ? "—" : v.toFixed(digits);
-
     return {
       close: fmt(close),
-      ema21: fmt(lastOf("ema_21")),
-      sma50: fmt(lastOf("sma_50")),
-      sma120: fmt(lastOf("sma_120")),
-      sma200: fmt(lastOf("sma_200")),
+      ema21: fmt(lastOf(series, "ema_21")),
+      sma50: fmt(lastOf(series, "sma_50")),
+      sma120: fmt(lastOf(series, "sma_120")),
+      sma200: fmt(lastOf(series, "sma_200")),
     };
   }, [bars, series]);
+
+  // ---------- per-pane overlay labels (Panes 1-6) ----------
+  const paneLabels = useMemo(() => {
+    const macdHistNum = lastOf(series, "macd_hist");
+    return [
+      {
+        title: "PMO(35,20,10)",
+        values: [
+          { color: "#0f172a", text: fmt(lastOf(series, "pmo")) },
+          {
+            color: "#b91c1c",
+            text: `Signal ${fmt(lastOf(series, "pmo_signal"))}`,
+          },
+        ],
+      },
+      {
+        title: "MACD(12,26,9)",
+        values: [
+          { color: "#2563eb", text: fmt(lastOf(series, "macd")) },
+          {
+            color: "#d97706",
+            text: `Signal ${fmt(lastOf(series, "macd_signal"))}`,
+          },
+          {
+            color:
+              macdHistNum != null && macdHistNum >= 0
+                ? "#0d9488"
+                : "#64748b",
+            text: `Hist ${fmt(macdHistNum)}`,
+          },
+        ],
+      },
+      {
+        title: "RSI(14)",
+        values: [{ color: "#334155", text: fmt(lastOf(series, "rsi_14")) }],
+      },
+      {
+        title: "CCI(20)",
+        values: [{ color: "#334155", text: fmt(lastOf(series, "cci_20")) }],
+      },
+      {
+        title: "Slow Stoch(14,3)",
+        values: [
+          {
+            color: "#2563eb",
+            text: `%K ${fmt(lastOf(series, "slow_stoch_k"))}`,
+          },
+          {
+            color: "#d97706",
+            text: `%D ${fmt(lastOf(series, "slow_stoch_d"))}`,
+          },
+        ],
+      },
+      {
+        title: "StochRSI(14)",
+        values: [
+          { color: "#334155", text: fmt(lastOf(series, "stoch_rsi_14")) },
+        ],
+      },
+    ];
+  }, [series]);
 
   const tfLabel =
     timeframe === "1Week" ? "W" : timeframe === "1Day" ? "D" : "1H";
@@ -509,11 +747,52 @@ export default function MultiPaneChart({
         <span className="mono" style={{ color: "#d97706" }}>
           SMA200 {legend.sma200}
         </span>
+        {(Object.keys(CHAN_TOGGLE_LABELS) as (keyof ChanOverlayOptions)[]).map(
+          (key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={chanToggles[key]}
+              onClick={() => toggleChanOverlay(key)}
+              style={{
+                border: "1px solid",
+                borderColor: chanToggles[key] ? "#2563eb" : "#cbd5e1",
+                background: chanToggles[key]
+                  ? "rgba(37, 99, 235, 0.1)"
+                  : "#f8fafc",
+                color: chanToggles[key] ? "#1d4ed8" : "#64748b",
+                borderRadius: 999,
+                padding: "1px 10px",
+                fontSize: 11,
+                fontWeight: 600,
+                lineHeight: 1.4,
+                cursor: "pointer",
+              }}
+            >
+              {CHAN_TOGGLE_LABELS[key]}
+            </button>
+          ),
+        )}
       </div>
-      <div
-        ref={containerRef}
-        style={{ width: "100%", height, border: "1px solid #e2e8f0", borderRadius: 6 }}
-      />
+      <div style={{ position: "relative" }}>
+        <div
+          ref={containerRef}
+          style={{ width: "100%", height, border: "1px solid #e2e8f0", borderRadius: 6 }}
+        />
+        {paneLabels.map((pane, i) => (
+          <div
+            key={pane.title}
+            style={{ ...PANE_OVERLAY_STYLE, top: (paneTops[i] ?? 0) + 3 }}
+          >
+            <strong>{pane.title}</strong>
+            {pane.values.map((v, j) => (
+              <span key={j} className="mono" style={{ color: v.color }}>
+                {v.text}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

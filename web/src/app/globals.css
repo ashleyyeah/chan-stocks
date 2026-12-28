@@ -47,7 +47,7 @@ a:hover {
 .header-bar {
   background: var(--header-bg);
   border-bottom: 1px solid var(--border);
-  padding: 10px 20px;
+  padding: 8px 14px;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -66,10 +66,25 @@ a:hover {
 
 .main-content {
   flex: 1;
-  padding: 20px;
-  max-width: 1400px;
+  padding: 12px 14px;
+  max-width: none;
   width: 100%;
   margin: 0 auto;
+}
+
+/* ---------- Deep view layout ---------- */
+
+.deep-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 1024px) {
+  .deep-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ---------- Tabs ---------- */
@@ -112,7 +127,7 @@ a:hover {
   background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 16px;
+  padding: 12px 14px;
 }
 
 .card-title {
@@ -227,7 +242,7 @@ select.input {
   }
 
   .main-content {
-    padding: 12px;
+    padding: 10px;
   }
 }
 

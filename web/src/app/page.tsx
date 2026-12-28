@@ -392,15 +392,8 @@ export default function HomePage() {
           <p className="muted">Loading {symbol}…</p>
         </div>
       ) : deepData ? (
-        <div
-          style={{
-            display: "flex",
-            gap: 16,
-            flexWrap: "wrap",
-            alignItems: "flex-start",
-          }}
-        >
-          <div className="card" style={{ flex: "1 1 640px", minWidth: 0 }}>
+        <div className="deep-layout">
+          <div className="card" style={{ minWidth: 0, padding: "10px 12px" }}>
             <MultiPaneChart
               symbol={symbol}
               timeframe={timeframe}
@@ -411,7 +404,7 @@ export default function HomePage() {
               height={640}
             />
           </div>
-          <div style={{ flex: "1 1 320px", minWidth: 300, maxWidth: "100%" }}>
+          <div style={{ minWidth: 0 }}>
             <AnalysisSidebar analysis={deepData.analysis} />
           </div>
         </div>
