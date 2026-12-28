@@ -886,20 +886,36 @@ def evaluate_interval_nesting(
     )
     weekly_has_sell3_pressure = w_sig == "sell_3" or weekly_below_zd
 
+    # A fresh Daily Buy signal (bottom divergence, higher low, or pullback support) negates
+    # failed-retest confirmation: a straight-down break below Weekly ZD is NOT by itself a
+    # failed Daily retest (that would confirm the Weekly Sell 3 on every V-bottom whipsaw).
     daily_retest_failed = False
     if weekly_chan.active_zhongshu is not None:
         w_zd = weekly_chan.active_zhongshu.zd
-        if d_sig in {"sell_2", "sell_3"} and close < w_zd:
-            daily_retest_failed = True
-        elif (
-            daily_chan.latest_stroke is not None
-            and daily_chan.latest_stroke.direction == "up"
-            and daily_chan.latest_stroke.high < w_zd
-            and daily_chan.trend_state == "downtrend"
-        ):
-            daily_retest_failed = True
-        elif daily_chan.trend_state == "downtrend" and daily_chan.price_vs_zhongshu == "below_zd" and close < w_zd:
-            daily_retest_failed = True
+        if close < w_zd and d_sig not in {"buy_1", "buy_2", "buy_3"}:
+            if d_sig in {"sell_2", "sell_3"}:
+                # Explicit Daily Sell 2/3 below Weekly ZD.
+                daily_retest_failed = True
+            elif (
+                daily_chan.latest_stroke is not None
+                and daily_chan.latest_stroke.direction == "up"
+                and daily_chan.latest_stroke.high < w_zd
+                and daily_chan.trend_state == "downtrend"
+            ):
+                # Daily rebound that failed to reclaim Weekly ZD.
+                daily_retest_failed = True
+            elif len(daily_chan.strokes) >= 2:
+                retest_up = daily_chan.strokes[-2]
+                roll_down = daily_chan.strokes[-1]
+                if (
+                    retest_up.direction == "up"
+                    and retest_up.high < w_zd
+                    and roll_down.direction == "down"
+                    and roll_down.low < retest_up.start_price
+                    and daily_chan.trend_state == "downtrend"
+                ):
+                    # Daily rebound failed below Weekly ZD and rolled over to a lower low.
+                    daily_retest_failed = True
 
     strict_weekly_sell3_confirmed = bool(weekly_has_sell3_pressure and daily_retest_failed)
 

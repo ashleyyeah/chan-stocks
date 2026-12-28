@@ -68,7 +68,7 @@ class EnvSettings(BaseSettings):
         extra="ignore",
     )
 
-    data_provider: Literal["auto", "alpaca", "yfinance"] = "auto"
+    data_provider: Literal["auto", "hybrid", "alpaca", "yfinance"] = "auto"
     alpaca_api_key: str = ""
     alpaca_secret_key: str = ""
     alpaca_data_base_url: str = "https://data.alpaca.markets"

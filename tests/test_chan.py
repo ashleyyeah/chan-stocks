@@ -149,6 +149,98 @@ def test_interval_nesting_strict_weekly_sell3_vs_v_bottom() -> None:
     assert res_vbottom.strict_weekly_sell3_confirmed is False
 
 
+def _weekly_zd_break_setup() -> tuple[ChanTimeframeAnalysis, IndicatorSnapshot, IndicatorSnapshot]:
+    """Weekly Sell 3 pressure: close below Weekly ZD (480) with sell_3 signal."""
+    weekly_zs = Zhongshu(
+        index=0, start_timestamp="2024-01-01", end_timestamp="2024-06-01",
+        start_stroke_index=0, end_stroke_index=2, zg=520.0, zd=480.0, gg=530.0, dd=475.0, stroke_count=3,
+    )
+    weekly_chan = ChanTimeframeAnalysis(
+        timeframe="1Week", merged_bar_count=100, fractal_count=20, stroke_count=6,
+        active_zhongshu=weekly_zs, recent_zhongshus=[weekly_zs],
+        latest_signal=ChanSignal(
+            signal_type="sell_3", label="Sell 3 (\u4e09\u5356)", timestamp="2024-07-01",
+            price=470.0, stroke_index=5, zhongshu_index=0, details="Below ZD",
+        ),
+        trend_state="downtrend", price_vs_zhongshu="below_zd",
+    )
+    w_snap = IndicatorSnapshot(timestamp="2024-07-05", close=465.0, sma_50=490.0, sma_120=460.0, sma_200=420.0)
+    d_snap = IndicatorSnapshot(timestamp="2024-07-05", close=465.0)
+    return weekly_chan, w_snap, d_snap
+
+
+def test_interval_nesting_strict_weekly_sell3_needs_failed_daily_retest_not_straight_break() -> None:
+    # Regression: a straight-down break below Weekly ZD with a fresh Daily Buy signal
+    # (e.g. buy_1 bottom divergence) must NOT confirm the Weekly Sell 3.
+    weekly_chan, w_snap, d_snap = _weekly_zd_break_setup()
+    down_stroke = Stroke(
+        index=9, direction="down", start_timestamp="2024-06-20", end_timestamp="2024-07-04",
+        start_raw_index=120, end_raw_index=135, start_price=478.0, end_price=465.0, high=478.0, low=465.0,
+    )
+
+    # Case 1: straight-down break, Daily latest_signal is buy_1 bottom divergence -> NOT confirmed.
+    daily_buy1 = ChanTimeframeAnalysis(
+        timeframe="1Day", merged_bar_count=200, fractal_count=40, stroke_count=10,
+        latest_stroke=down_stroke,
+        latest_signal=ChanSignal(
+            signal_type="buy_1", label="Buy 1 (\u4e00\u4e70)", timestamp="2024-07-04",
+            price=465.0, stroke_index=9, details="Bottom divergence vs prior leg",
+        ),
+        trend_state="downtrend", price_vs_zhongshu="below_zd", strokes=[down_stroke],
+    )
+    res_buy1 = evaluate_interval_nesting(weekly_chan, daily_buy1, w_snap, d_snap)
+    assert res_buy1.strict_weekly_sell3_confirmed is False
+
+    # Case 1b: straight-down break with NO Daily signal and a single down stroke
+    # (old catch-all branch used to confirm here) -> NOT confirmed.
+    daily_plain = ChanTimeframeAnalysis(
+        timeframe="1Day", merged_bar_count=200, fractal_count=40, stroke_count=10,
+        latest_stroke=down_stroke,
+        latest_signal=None,
+        trend_state="downtrend", price_vs_zhongshu="below_zd", strokes=[down_stroke],
+    )
+    res_plain = evaluate_interval_nesting(weekly_chan, daily_plain, w_snap, d_snap)
+    assert res_plain.strict_weekly_sell3_confirmed is False
+
+
+def test_interval_nesting_strict_weekly_sell3_confirmed_by_rebound_lower_low_rollover() -> None:
+    # Regression: Daily rebound peaking BELOW Weekly ZD (480) that rolls over to a lower low
+    # is a genuine failed retest -> CONFIRMED, even with no explicit Daily Sell 2/3.
+    weekly_chan, w_snap, d_snap = _weekly_zd_break_setup()
+    retest_up = Stroke(
+        index=8, direction="up", start_timestamp="2024-06-10", end_timestamp="2024-06-25",
+        start_raw_index=110, end_raw_index=125, start_price=455.0, end_price=472.0, high=472.0, low=455.0,
+    )
+    roll_down = Stroke(
+        index=9, direction="down", start_timestamp="2024-06-25", end_timestamp="2024-07-04",
+        start_raw_index=125, end_raw_index=135, start_price=472.0, end_price=460.0, high=472.0, low=452.0,
+    )
+
+    # Case 2: no Daily signal at all (d_sig=None) -> CONFIRMED via failed-retest rollover.
+    daily_failed_none = ChanTimeframeAnalysis(
+        timeframe="1Day", merged_bar_count=200, fractal_count=40, stroke_count=10,
+        latest_stroke=roll_down,
+        latest_signal=None,
+        trend_state="downtrend", price_vs_zhongshu="below_zd",
+        strokes=[retest_up, roll_down],
+    )
+    res_none = evaluate_interval_nesting(weekly_chan, daily_failed_none, w_snap, d_snap)
+    assert res_none.strict_weekly_sell3_confirmed is True
+
+    # Case 2b: latest Daily signal is zhongshu_expansion (not a Buy) -> still CONFIRMED.
+    daily_failed_expansion = daily_failed_none.model_copy(
+        update={
+            "latest_signal": ChanSignal(
+                signal_type="zhongshu_expansion", label="\u4e2d\u67a2\u6269\u5c55",
+                timestamp="2024-07-04", price=460.0, stroke_index=9,
+                details="Leaving stroke extended below box",
+            )
+        }
+    )
+    res_expansion = evaluate_interval_nesting(weekly_chan, daily_failed_expansion, w_snap, d_snap)
+    assert res_expansion.strict_weekly_sell3_confirmed is True
+
+
 def test_inward_fuzzy_boundary_allows_small_spike_into_zg_and_zd() -> None:
     # Core Zhongshu formed by strokes 1..3: ZD=700, ZG=750 (height=50).
     # Stroke 4 breaks up to 780, stroke 5 pulls back with a tiny -0.5% spike into ZG (746.25 vs 750),
