@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from chan_stocks.api.server import create_app
+from chan_stocks.api.server import _last_completed_weekday, create_app
 from chan_stocks.config import AppConfig, EnvSettings
 from chan_stocks.data import MarketDataStore
 from tests.conftest import FakeMarketDataProvider, make_oscillating_series
@@ -215,6 +217,133 @@ def test_report_endpoint_offline(client: TestClient, tmp_path: Path) -> None:
     assert symbols == {"SPY", "MSFT"}
     for ticker in payload["tickers"]:
         assert "daily_chan" in ticker and "directive" in ticker
+
+
+# ---------- staleness-based auto refresh ----------
+
+
+def _daily_df_ending_on(end: pd.Timestamp, n_bars: int = 300) -> pd.DataFrame:
+    """Synthetic daily bars whose most recent timestamp is exactly `end` (UTC)."""
+    df = make_oscillating_series(n_bars=n_bars)
+    shift = end.normalize() - df.index[-1].normalize()
+    out = df.copy()
+    out.index = out.index + shift
+    return out
+
+
+def _stale_daily_df(days_old: int = 5, n_bars: int = 300) -> pd.DataFrame:
+    """Daily bars ending `days_old` calendar days ago.
+
+    The last completed weekday is at most 3 days before today, so a series
+    ending >=4 days ago is stale on every possible test-run day.
+    """
+    end = pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=days_old)
+    return _daily_df_ending_on(end, n_bars=n_bars)
+
+
+def _fresh_daily_df(n_bars: int = 300) -> pd.DataFrame:
+    """Daily bars ending today — never stale regardless of the run day."""
+    end = pd.Timestamp.now(tz="UTC").normalize()
+    return _daily_df_ending_on(end, n_bars=n_bars)
+
+
+def _spy_syncs(store: MarketDataStore) -> list[str]:
+    """Wrap store.sync_symbol to log each call's symbol; returns the shared log."""
+    calls: list[str] = []
+    original = store.sync_symbol
+
+    def _spy(symbol: str, *args: object, **kwargs: object) -> object:
+        calls.append(str(symbol).upper())
+        return original(symbol, *args, **kwargs)  # type: ignore[arg-type]
+
+    store.sync_symbol = _spy  # type: ignore[method-assign]
+    return calls
+
+
+def _make_spy_client(
+    tmp_path: Path, daily_by_symbol: dict[str, pd.DataFrame]
+) -> tuple[TestClient, MarketDataStore]:
+    db_path = tmp_path / "market_data.db"
+    store = MarketDataStore(db_path)
+    provider = FakeMarketDataProvider(daily_by_symbol)
+    config = AppConfig()
+    config.data.db_path = db_path
+    config.reporting.output_dir = tmp_path / "reports"
+    env = EnvSettings(llm_provider="template", data_provider="yfinance")
+    app = create_app(config=config, env=env, store=store, provider=provider)
+    return TestClient(app), store
+
+
+@pytest.mark.parametrize(
+    ("weekday", "expected_offset"),
+    [(0, 3), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 2)],
+)
+def test_last_completed_weekday(weekday: int, expected_offset: int) -> None:
+    """Mon->Fri(-3), Sun->Fri(-2), Sat->Fri(-1), Tue-Fri->yesterday."""
+    # 2024-01-01 was a Monday, so this anchors each weekday deterministically.
+    ref = date(2024, 1, 1) + timedelta(days=weekday)
+    assert _last_completed_weekday(ref) == ref - timedelta(days=expected_offset)
+
+
+def test_stale_cache_auto_syncs_once_then_respects_cooldown(tmp_path: Path) -> None:
+    """Stale cached 1Day bars trigger a sync on GET; the cooldown blocks a re-sync."""
+    stale_df = _stale_daily_df(days_old=5)
+    client, store = _make_spy_client(tmp_path, {"SPY": stale_df})
+    store.upsert_bars("SPY", "1Day", stale_df)
+    sync_calls = _spy_syncs(store)
+
+    # First GET: cache is stale -> automatic sync fires.
+    first = client.get("/api/ohlcv/SPY", params={"limit": 10})
+    assert first.status_code == 200
+    assert len(first.json()["bars"]) == 10
+    assert sync_calls == ["SPY"]
+
+    # Immediate second GET: still stale, but within the cooldown window -> no re-sync.
+    second = client.get("/api/ohlcv/SPY", params={"limit": 10})
+    assert second.status_code == 200
+    assert sync_calls == ["SPY"]
+
+    # Third request on another endpoint stays cached as well (shared per-symbol cooldown).
+    third = client.get("/api/indicators/SPY", params={"limit": 50})
+    assert third.status_code == 200
+    assert sync_calls == ["SPY"]
+
+
+def test_fresh_cache_does_not_trigger_sync(tmp_path: Path) -> None:
+    """Up-to-date cached 1Day bars (>= last completed weekday) never sync."""
+    fresh_df = _fresh_daily_df()
+    client, store = _make_spy_client(tmp_path, {"SPY": fresh_df})
+    store.upsert_bars("SPY", "1Day", fresh_df)
+    sync_calls = _spy_syncs(store)
+
+    resp = client.get("/api/ohlcv/SPY", params={"limit": 10})
+    assert resp.status_code == 200
+    assert len(resp.json()["bars"]) == 10
+    assert sync_calls == []
+
+    # Repeated requests stay quiet too.
+    assert client.get("/api/ohlcv/SPY", params={"limit": 10}).status_code == 200
+    assert sync_calls == []
+
+
+def test_force_sync_endpoint_bypasses_cooldown(tmp_path: Path) -> None:
+    """POST /api/sync/{sym} forces a sync even inside the cooldown window."""
+    stale_df = _stale_daily_df(days_old=5)
+    client, store = _make_spy_client(tmp_path, {"SPY": stale_df})
+    store.upsert_bars("SPY", "1Day", stale_df)
+    sync_calls = _spy_syncs(store)
+
+    # Prime the cooldown with an automatic (staleness-triggered) sync.
+    assert client.get("/api/ohlcv/SPY", params={"limit": 10}).status_code == 200
+    assert sync_calls == ["SPY"]
+
+    # Immediate forced sync must run regardless of the cooldown.
+    forced = client.post("/api/sync/SPY")
+    assert forced.status_code == 200
+    body = forced.json()
+    assert body["symbol"] == "SPY"
+    assert body["daily_bars"] > 0
+    assert sync_calls == ["SPY", "SPY"]
 
 
 def test_chartlists_crud(client: TestClient) -> None:

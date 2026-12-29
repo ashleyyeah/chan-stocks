@@ -265,6 +265,14 @@ export interface TickerAnalysis {
   weekly_chart_path: string | null;
 }
 
+// ---------- Sync ----------
+
+export interface SyncResponse {
+  symbol: string;
+  daily_bars: number;
+  hourly_bars: number;
+}
+
 // ---------- Reports & chartlists ----------
 
 export interface MorningReportPayload {
@@ -379,6 +387,14 @@ export function generateMorningReport(
       generate_charts_for: req.generate_charts_for ?? "none",
     }),
   });
+}
+
+/** Force an on-demand sync of a ticker into the backend's SQLite cache. */
+export function syncSymbol(symbol: string): Promise<SyncResponse> {
+  return request<SyncResponse>(
+    `/api/sync/${encodeURIComponent(symbol.toUpperCase())}`,
+    { method: "POST" },
+  );
 }
 
 export function fetchChartLists(): Promise<ChartListsResponse> {

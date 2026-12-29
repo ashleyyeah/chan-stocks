@@ -17,6 +17,7 @@ import {
   fetchIndicators,
   fetchOhlcv,
   saveChartList,
+  syncSymbol,
   type ChartList,
   type IndicatorsResponse,
   type OhlcvResponse,
@@ -56,6 +57,7 @@ export default function HomePage() {
   const [deepData, setDeepData] = useState<DeepData | null>(null);
   const [deepLoading, setDeepLoading] = useState(false);
   const [deepError, setDeepError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
   // ---------- chartlist editor ----------
   const [editorOpen, setEditorOpen] = useState(false);
@@ -135,6 +137,22 @@ export default function HomePage() {
       cancelled = true;
     };
   }, [symbol, timeframe, includeLive, refreshNonce, viewMode]);
+
+  // ---------- refresh (force backend sync, then reload) ----------
+  const onRefresh = async () => {
+    if (!symbol) return;
+    setSyncing(true);
+    try {
+      await syncSymbol(symbol);
+    } catch (err) {
+      // Keep the reload going even if the forced sync failed; surface the error.
+      console.error(`Sync failed for ${symbol}:`, err);
+      setDeepError(err instanceof Error ? err.message : "sync failed");
+    } finally {
+      setRefreshNonce((n) => n + 1);
+      setSyncing(false);
+    }
+  };
 
   // ---------- chartlist editor actions ----------
   const openEditor = () => {
@@ -288,10 +306,10 @@ export default function HomePage() {
             </label>
             <button
               className="btn"
-              onClick={() => setRefreshNonce((n) => n + 1)}
-              disabled={deepLoading}
+              onClick={() => void onRefresh()}
+              disabled={deepLoading || syncing}
             >
-              {deepLoading ? "Refreshing…" : "Refresh"}
+              {syncing ? "Syncing…" : deepLoading ? "Refreshing…" : "Refresh"}
             </button>
           </div>
         )}

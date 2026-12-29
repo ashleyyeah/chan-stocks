@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import math
 import threading
+import time
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 import pandas as pd
@@ -67,12 +69,44 @@ def _bar_time(ts: pd.Timestamp, timeframe: str) -> str | int:
     return int(pd.Timestamp(ts).timestamp())
 
 
+def _last_completed_weekday(today: date) -> date:
+    """Most recent weekday session that has fully completed, relative to `today`.
+
+    Monday -> Friday (3 days back), Sunday -> Friday (2 days back),
+    Saturday -> Friday (1 day back), Tue-Fri -> yesterday.
+    """
+    weekday = today.weekday()
+    if weekday == 0:  # Monday
+        return today - timedelta(days=3)
+    if weekday == 5:  # Saturday
+        return today - timedelta(days=1)
+    if weekday == 6:  # Sunday
+        return today - timedelta(days=2)
+    # Tuesday through Friday (1..4): yesterday is the last completed session.
+    return today - timedelta(days=1)
+
+
+def _is_stale(df: pd.DataFrame, source_tf: Timeframe, now: datetime) -> bool:
+    """True when cached bars lag behind the most recent completed trading session."""
+    if df.empty:
+        return True
+    latest_ts = df.index[-1]
+    if source_tf == "1Day":
+        return latest_ts.date() < _last_completed_weekday(now.date())
+    # source_tf == "1Hour"
+    if now.weekday() < 5:
+        # On weekdays an hourly series is fresh if its latest bar is within an hour.
+        return (now - latest_ts.to_pydatetime()) > timedelta(hours=1)
+    return latest_ts.date() < _last_completed_weekday(now.date())
+
+
 def create_app(
     config: AppConfig | None = None,
     env: EnvSettings | None = None,
     store: MarketDataStore | None = None,
     provider: MarketDataProvider | None = None,
     auto_sync: bool = True,
+    sync_cooldown_seconds: float = 300.0,
 ) -> FastAPI:
     """Build the Chan-Stocks FastAPI application with injected dependencies."""
     config = config or load_app_config()
@@ -99,24 +133,46 @@ def create_app(
                 _sync_locks[symbol] = lock
             return lock
 
+    # Monotonic timestamps of the last sync attempt per symbol, used to enforce
+    # the staleness-refresh cooldown (avoids hammering providers on holidays or
+    # for persistently failing tickers).
+    _last_sync_at: dict[str, float] = {}
+
     def _ensure_synced(
         symbol: str,
         source_tf: Timeframe,
         force: bool = False,
     ) -> pd.DataFrame:
-        """Load cached bars, syncing on demand when the ticker is new to SQLite."""
+        """Load cached bars, auto-refreshing when the cache is new or stale.
+
+        A sync runs when the ticker has no bars at all, or when the cached
+        series is stale AND at least `sync_cooldown_seconds` have passed since
+        the last sync attempt for this symbol. `force=True` always syncs.
+        """
         sym = symbol.upper()
+
+        def _needs_sync(current: pd.DataFrame) -> bool:
+            if force:
+                return True
+            if not auto_sync:
+                return False
+            if current.empty:
+                return True
+            cooldown_elapsed = (
+                time.monotonic() - _last_sync_at.get(sym, float("-inf"))
+            ) >= sync_cooldown_seconds
+            return _is_stale(current, source_tf, datetime.now(timezone.utc)) and cooldown_elapsed
+
         df = store.load_bars(sym, source_tf)
-        if not force and not df.empty:
-            return df
-        if not auto_sync and not force:
+        # Fast path: fresh (or auto-sync disabled) cache returns without locking.
+        if not _needs_sync(df):
             return df
 
         lock = _get_sync_lock(sym)
         with lock:
             # Re-check: a concurrent request may have finished syncing already.
             df = store.load_bars(sym, source_tf)
-            if force or df.empty:
+            if _needs_sync(df):
                 try:
                     store.sync_symbol(
                         sym,
@@ -126,6 +182,9 @@ def create_app(
                     )
                 except Exception as exc:  # noqa: BLE001 - sync failures must not crash the API
                     logger.warning("On-demand sync failed for %s (%s): %s", sym, source_tf, exc)
+            # Always record the attempt so a failing/holiday ticker doesn't
+            # re-sync on every request.
+            _last_sync_at[sym] = time.monotonic()
             return store.load_bars(sym, source_tf)
 
     app = FastAPI(title="Chan-Stocks API", version="0.1.0")
