@@ -8,6 +8,7 @@
 
 import { useState } from "react";
 import {
+  formatRadarBadge,
   generateMorningReport,
   type ReportResponse,
   type TickerAnalysis,
@@ -17,12 +18,6 @@ import {
 interface AnalysisSidebarProps {
   analysis: TickerAnalysis | null;
 }
-
-const RADAR_BADGE: Record<string, string> = {
-  "Actionable Signal": "badge up",
-  "Watchpoint Test": "badge",
-  "No Signal": "badge neutral",
-};
 
 const REGIME_LABEL: Record<string, string> = {
   weekly_uptrend: "Weekly Uptrend",
@@ -98,6 +93,7 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
   const nesting = analysis.interval_nesting;
   const pivots = analysis.pivots;
   const latestSignal = analysis.daily_chan.latest_signal ?? null;
+  const radarBadge = formatRadarBadge(analysis);
 
   return (
     <div className="stack" style={{ gap: 12 }}>
@@ -105,9 +101,7 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
       <div className="card">
         <div className="card-title">Action Radar</div>
         <div className="row" style={{ marginBottom: 8 }}>
-          <span className={RADAR_BADGE[directive.radar_status] ?? "badge neutral"}>
-            {directive.radar_status}
-          </span>
+          <span className={radarBadge.className}>{radarBadge.label}</span>
           <span className="badge neutral">
             {REGIME_LABEL[directive.macro_regime] ?? directive.macro_regime}
           </span>

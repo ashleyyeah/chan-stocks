@@ -265,6 +265,57 @@ export interface TickerAnalysis {
   weekly_chart_path: string | null;
 }
 
+// ---------- radar badge formatting ----------
+
+/**
+ * Format the Action Radar badge for a ticker analysis, mirroring the exact
+ * priority order of the backend rules engine (`portfolio/rules.py`):
+ * defensive breakdowns (weekly downtrend / confirmed strict weekly sell-3)
+ * take precedence, then weekly buy signals (with buy_1 only near deep weekly
+ * SMAs), then daily buy signals, then plain sell signals, then bare buy_1.
+ */
+export function formatRadarBadge(
+  analysis: TickerAnalysis,
+): { label: string; className: string } {
+  if (analysis.directive.radar_status === "Watchpoint Test") {
+    return { label: "Watchpoint Test", className: "badge" };
+  }
+  if (analysis.directive.radar_status !== "Actionable Signal") {
+    return { label: analysis.directive.radar_status, className: "badge neutral" };
+  }
+
+  const wSig = analysis.weekly_chan.latest_signal?.signal_type ?? null;
+  const dSig = analysis.daily_chan.latest_signal?.signal_type ?? null;
+  const nearDeepWeeklySma = analysis.interval_nesting.near_weekly_key_smas.some(
+    (s) => s.startsWith("120W SMA") || s.startsWith("200W SMA"),
+  );
+
+  if (
+    analysis.directive.macro_regime === "weekly_downtrend" ||
+    analysis.interval_nesting.strict_weekly_sell3_confirmed
+  ) {
+    return { label: "Actionable Sell (Defensive)", className: "badge down" };
+  }
+  if (wSig === "buy_2" || wSig === "buy_3" || (wSig === "buy_1" && nearDeepWeeklySma)) {
+    return { label: "Actionable Buy", className: "badge up" };
+  }
+  if (dSig === "buy_2" || dSig === "buy_3") {
+    return { label: "Actionable Buy", className: "badge up" };
+  }
+  if (
+    dSig === "sell_2" ||
+    dSig === "sell_3" ||
+    wSig === "sell_2" ||
+    wSig === "sell_3"
+  ) {
+    return { label: "Actionable Sell", className: "badge down" };
+  }
+  if (wSig === "buy_1" || dSig === "buy_1") {
+    return { label: "Actionable Buy", className: "badge up" };
+  }
+  return { label: "Actionable Signal", className: "badge" };
+}
+
 // ---------- Sync ----------
 
 export interface SyncResponse {

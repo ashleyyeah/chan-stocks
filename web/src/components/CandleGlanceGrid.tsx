@@ -22,8 +22,8 @@ import {
 import {
   fetchChanStructure,
   fetchOhlcv,
+  formatRadarBadge,
   type OhlcvBar,
-  type RadarStatus,
   type TickerAnalysis,
   type TrendState,
 } from "@/lib/api";
@@ -68,12 +68,6 @@ function toChartTime(value: string | number): Time {
 }
 
 // ---------- badges ----------
-
-function radarBadgeClass(status: RadarStatus | undefined): string {
-  if (status === "Actionable Signal") return "badge up";
-  if (status === "Watchpoint Test") return "badge";
-  return "badge neutral";
-}
 
 const TREND_LABEL: Record<TrendState, string> = {
   uptrend: "Uptrend",
@@ -250,7 +244,7 @@ function GlanceCard({
 
   const latestClose =
     bars && bars.length > 0 ? bars[bars.length - 1]?.close ?? null : null;
-  const radar = analysis?.directive.radar_status;
+  const radarBadge = analysis ? formatRadarBadge(analysis) : null;
   const trend = analysis?.daily_chan.trend_state;
   const zs = analysis?.daily_chan.active_zhongshu ?? null;
 
@@ -287,7 +281,9 @@ function GlanceCard({
           </span>
         ) : (
           <>
-            {radar ? <span className={radarBadgeClass(radar)}>{radar}</span> : null}
+            {radarBadge ? (
+              <span className={radarBadge.className}>{radarBadge.label}</span>
+            ) : null}
             {trend ? (
               <span className={TREND_CLASS[trend]}>{TREND_LABEL[trend]}</span>
             ) : null}
