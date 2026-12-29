@@ -213,6 +213,37 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
           </div>
         )}
 
+        {/* Developing divergence early-warning cues (背驰预警). */}
+        {(
+          [
+            ["Weekly", analysis.weekly_chan.developing_stroke],
+            ["Daily", analysis.daily_chan.developing_stroke],
+          ] as const
+        )
+          .filter(([, dev]) => dev?.developing_divergence)
+          .map(([tfLabel, dev]) => {
+            if (!dev?.developing_divergence) return null;
+            const isTop = dev.developing_divergence === "top_divergence";
+            return (
+              <div
+                key={tfLabel}
+                className="row"
+                style={{ gap: 6, fontSize: 12, marginTop: 6, flexWrap: "wrap" }}
+              >
+                <span className={isTop ? "badge down" : "badge up"}>
+                  {tfLabel} {isTop ? "Top" : "Bottom"} Divergence Forming (
+                  {isTop ? "顶背驰预警" : "底背驰预警"})
+                </span>
+                {dev.area_ratio != null && (
+                  <span className="muted mono">
+                    MACD area ×{dev.area_ratio.toFixed(2)} ({dev.bars_since_pivot}{" "}
+                    bars)
+                  </span>
+                )}
+              </div>
+            );
+          })}
+
         <div style={{ marginTop: 10, fontSize: 12 }}>
           <Link href="/playbook" className="muted">
             Portfolio &amp; Tax Playbook →

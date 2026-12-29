@@ -13,6 +13,7 @@ Computes:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -21,6 +22,7 @@ from chan_stocks.indicators.technical import compute_macd
 from chan_stocks.models import (
     ChanSignal,
     ChanTimeframeAnalysis,
+    DevelopingStroke,
     DivergenceSignal,
     Fractal,
     IndicatorSnapshot,
@@ -209,6 +211,91 @@ def build_strokes(
         )
 
     return strokes
+
+
+def compute_developing_stroke(
+    df: pd.DataFrame,
+    strokes: list[Stroke],
+    macd_hist: np.ndarray,
+) -> DevelopingStroke | None:
+    """Detect the forward-looking (unconfirmed) Developing Stroke (未完成笔).
+
+    The last confirmed stroke ends at a fractal pivot; price action after that
+    pivot has not yet formed a new confirmed stroke. This helper models the
+    live swing from `last_stroke.end_raw_index` to the latest bar, in the
+    opposite direction of the last confirmed stroke, and flags an early
+    Developing MACD Divergence (背驰预警) against the prior same-direction
+    confirmed stroke when price makes a new extreme on weaker MACD area.
+    """
+    if df is None or df.empty or not strokes:
+        return None
+
+    last_stroke = strokes[-1]
+    last_idx = len(df) - 1
+
+    # Nothing developing yet: the latest bar IS the last confirmed pivot.
+    if last_stroke.end_raw_index >= last_idx:
+        return None
+
+    direction: Literal["up", "down"] = "down" if last_stroke.direction == "up" else "up"
+    start_raw = last_stroke.end_raw_index
+    bars_since_pivot = last_idx - start_raw
+
+    end_ts_obj = df.index[last_idx]
+    end_timestamp = (
+        end_ts_obj.isoformat() if hasattr(end_ts_obj, "isoformat") else str(end_ts_obj)
+    )
+    end_price = round(float(df["close"].iloc[last_idx]), 4)
+
+    area, peak = _stroke_macd_metrics(macd_hist, start_raw, last_idx, direction)
+
+    # --- Early Developing MACD Divergence (背驰预警) vs prior same-direction stroke ---
+    developing_div: Literal["top_divergence", "bottom_divergence"] | None = None
+    area_ratio: float | None = None
+    peak_ratio: float | None = None
+    ref_idx: int | None = None
+
+    prev_same = (
+        strokes[-2]
+        if len(strokes) >= 2 and strokes[-2].direction == direction
+        else None
+    )
+    if prev_same is not None and prev_same.macd_area > 0 and area > 0:
+        ref_idx = prev_same.index
+        area_ratio = round(area / prev_same.macd_area, 4)
+        peak_ratio = (
+            round(peak / prev_same.macd_peak, 4) if prev_same.macd_peak > 0 else 1.0
+        )
+        tail_slice = df.iloc[start_raw + 1 :]
+        if (
+            direction == "up"
+            and float(tail_slice["high"].max()) > prev_same.high
+            and area_ratio < 0.90
+        ):
+            developing_div = "top_divergence"
+        elif (
+            direction == "down"
+            and float(tail_slice["low"].min()) < prev_same.low
+            and area_ratio < 0.90
+        ):
+            developing_div = "bottom_divergence"
+
+    return DevelopingStroke(
+        direction=direction,
+        start_timestamp=last_stroke.end_timestamp,
+        end_timestamp=end_timestamp,
+        start_raw_index=start_raw,
+        end_raw_index=last_idx,
+        start_price=last_stroke.end_price,
+        end_price=end_price,
+        bars_since_pivot=bars_since_pivot,
+        macd_area=area,
+        macd_peak=peak,
+        developing_divergence=developing_div,
+        area_ratio=area_ratio,
+        peak_ratio=peak_ratio,
+        reference_stroke_index=ref_idx,
+    )
 
 
 def _merge_overlapping_zhongshus(
@@ -807,6 +894,7 @@ def analyze_chan_structure(
         divergences,
         overlap_tolerance_pct=overlap_tolerance_pct,
     )
+    developing_stroke = compute_developing_stroke(df, strokes, macd_hist)
 
     active_zs = zhongshus[-1] if zhongshus else None
     latest_close = float(df["close"].iloc[-1])
@@ -853,6 +941,7 @@ def analyze_chan_structure(
         trend_state=trend_state,
         price_vs_zhongshu=price_vs_zs,
         strokes=strokes[-12:],
+        developing_stroke=developing_stroke,
     )
 
 

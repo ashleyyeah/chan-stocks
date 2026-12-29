@@ -8,6 +8,7 @@ from chan_stocks.chan import (
     analyze_chan_structure,
     build_strokes,
     classify_chan_signals,
+    compute_developing_stroke,
     detect_divergences,
     detect_fractals,
     detect_zhongshus,
@@ -443,6 +444,136 @@ def test_textbook_buy3_zhongshu_expansion() -> None:
     sig_types = {s.signal_type for s in sigs}
     assert "buy_3" in sig_types
     assert "zhongshu_expansion" in sig_types
+
+
+def test_compute_developing_stroke_none_when_latest_bar_is_pivot() -> None:
+    import numpy as np
+
+    df = _df_from_hl([100.0] * 20, [95.0] * 20)
+    stroke = Stroke(
+        index=0, direction="up", start_timestamp=df.index[0].isoformat(),
+        end_timestamp=df.index[-1].isoformat(), start_raw_index=0, end_raw_index=19,
+        start_price=97.5, end_price=97.5, high=100.0, low=95.0,
+    )
+    # Last confirmed pivot IS the latest bar -> nothing developing yet.
+    assert compute_developing_stroke(df, [stroke], np.zeros(20)) is None
+    # Empty inputs -> None.
+    assert compute_developing_stroke(df, [], np.zeros(20)) is None
+    assert compute_developing_stroke(df.iloc[:0], [stroke], np.zeros(20)) is None
+
+
+def test_compute_developing_stroke_top_divergence() -> None:
+    import numpy as np
+
+    # 24 bars: confirmed down-stroke ends at raw index 20; trailing bars push
+    # above the prior up-stroke's high (105) on a weaker positive MACD area.
+    highs = [100.0] * 20 + [104.0, 106.0, 108.0, 107.0]
+    lows = [95.0] * 20 + [99.0, 100.0, 101.0, 100.0]
+    df = _df_from_hl(highs, lows)
+    macd_hist = np.zeros(24)
+    macd_hist[20:24] = 0.5  # developing up-leg area = 4 * 0.5 = 2.0
+
+    prev_up = Stroke(
+        index=0, direction="up", start_timestamp=df.index[0].isoformat(),
+        end_timestamp=df.index[12].isoformat(), start_raw_index=0, end_raw_index=12,
+        start_price=97.5, end_price=104.0, high=105.0, low=95.0,
+        macd_area=10.0, macd_peak=2.0,
+    )
+    last_down = Stroke(
+        index=1, direction="down", start_timestamp=df.index[12].isoformat(),
+        end_timestamp=df.index[20].isoformat(), start_raw_index=12, end_raw_index=20,
+        start_price=104.0, end_price=101.0, high=105.0, low=95.0,
+        macd_area=8.0, macd_peak=1.6,
+    )
+
+    dev = compute_developing_stroke(df, [prev_up, last_down], macd_hist)
+    assert dev is not None
+    assert dev.direction == "up"  # opposite of the last confirmed down stroke
+    assert dev.start_raw_index == 20
+    assert dev.end_raw_index == 23
+    assert dev.bars_since_pivot == 3
+    assert dev.macd_area == 2.0
+    assert dev.reference_stroke_index == 0
+    assert dev.area_ratio is not None and dev.area_ratio < 0.90
+    # Trailing highs (108) exceed prev_up.high (105) on weaker area -> top divergence.
+    assert dev.developing_divergence == "top_divergence"
+
+
+def test_compute_developing_stroke_bottom_divergence() -> None:
+    import numpy as np
+
+    # 24 bars: confirmed up-stroke ends at raw index 20; trailing bars push
+    # below the prior down-stroke's low (100) on a weaker negative MACD area.
+    highs = [106.0] * 20 + [103.0, 102.0, 101.0, 100.0]
+    lows = [99.0] * 20 + [98.5, 97.5, 96.5, 97.0]
+    df = _df_from_hl(highs, lows)
+    macd_hist = np.zeros(24)
+    macd_hist[20:24] = -0.5  # developing down-leg area = 4 * 0.5 = 2.0
+
+    prev_down = Stroke(
+        index=0, direction="down", start_timestamp=df.index[0].isoformat(),
+        end_timestamp=df.index[12].isoformat(), start_raw_index=0, end_raw_index=12,
+        start_price=104.0, end_price=101.0, high=106.0, low=100.0,
+        macd_area=10.0, macd_peak=2.0,
+    )
+    last_up = Stroke(
+        index=1, direction="up", start_timestamp=df.index[12].isoformat(),
+        end_timestamp=df.index[20].isoformat(), start_raw_index=12, end_raw_index=20,
+        start_price=101.0, end_price=104.5, high=106.0, low=100.0,
+        macd_area=8.0, macd_peak=1.6,
+    )
+
+    dev = compute_developing_stroke(df, [prev_down, last_up], macd_hist)
+    assert dev is not None
+    assert dev.direction == "down"  # opposite of the last confirmed up stroke
+    assert dev.start_raw_index == 12 + 8
+    assert dev.end_raw_index == 23
+    assert dev.bars_since_pivot == 3
+    assert dev.macd_area == 2.0
+    assert dev.reference_stroke_index == 0
+    assert dev.area_ratio is not None and dev.area_ratio < 0.90
+    # Trailing lows (96.5) break below prev_down.low (100) on weaker area.
+    assert dev.developing_divergence == "bottom_divergence"
+
+
+def test_compute_developing_stroke_no_divergence_when_area_stronger() -> None:
+    import numpy as np
+
+    highs = [100.0] * 20 + [104.0, 106.0, 108.0, 107.0]
+    lows = [95.0] * 20 + [99.0, 100.0, 101.0, 100.0]
+    df = _df_from_hl(highs, lows)
+    macd_hist = np.zeros(24)
+    macd_hist[20:24] = 3.0  # developing up-leg area = 12.0 > prev area -> no divergence
+
+    prev_up = Stroke(
+        index=0, direction="up", start_timestamp=df.index[0].isoformat(),
+        end_timestamp=df.index[12].isoformat(), start_raw_index=0, end_raw_index=12,
+        start_price=97.5, end_price=104.0, high=105.0, low=95.0,
+        macd_area=10.0, macd_peak=2.0,
+    )
+    last_down = Stroke(
+        index=1, direction="down", start_timestamp=df.index[12].isoformat(),
+        end_timestamp=df.index[20].isoformat(), start_raw_index=12, end_raw_index=20,
+        start_price=104.0, end_price=101.0, high=105.0, low=95.0,
+    )
+
+    dev = compute_developing_stroke(df, [prev_up, last_down], macd_hist)
+    assert dev is not None
+    assert dev.direction == "up"
+    assert dev.developing_divergence is None
+    assert dev.area_ratio is not None and dev.area_ratio > 0.90
+
+
+def test_analyze_chan_structure_populates_developing_stroke(oscillating_daily_df: pd.DataFrame) -> None:
+    chan = analyze_chan_structure(oscillating_daily_df, "1Day")
+    # The latest confirmed stroke normally ends before the final bar on an
+    # oscillating series, so a developing stroke (if any) must be internally
+    # consistent; None is also acceptable when the last pivot is the live bar.
+    if chan.developing_stroke is not None:
+        dev = chan.developing_stroke
+        assert dev.end_raw_index < len(oscillating_daily_df)
+        assert dev.direction in ("up", "down")
+        assert dev.bars_since_pivot >= 0
 
 
 def _simple_nesting_inputs():

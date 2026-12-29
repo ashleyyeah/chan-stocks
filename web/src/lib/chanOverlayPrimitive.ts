@@ -61,6 +61,8 @@ const STROKE_COLOR = "rgba(71, 85, 105, 0.65)"; // slate
 const BUY_COLOR = "#15803d";
 const SELL_COLOR = "#b91c1c";
 const EXPANSION_COLOR = "#7c3aed";
+/** Neutral amber for the unconfirmed Developing Stroke (未完成笔). */
+const DEVELOPING_STROKE_COLOR = "#d97706";
 
 const SIGNAL_COLORS: Record<ChanSignalType, string> = {
   buy_1: BUY_COLOR,
@@ -416,6 +418,40 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
       context.stroke();
     }
 
+    // --- Developing Stroke (未完成笔): dotted live swing past the last pivot ---
+    const dev = chan.developing_stroke;
+    if (dev) {
+      const dx1 = toX(dev.start_timestamp);
+      const dx2 = toX(dev.end_timestamp);
+      if (dx1 != null && dx2 != null) {
+        const dy1 = toY(dev.start_price);
+        const dy2 = toY(dev.end_price);
+        if (dy1 != null && dy2 != null) {
+          let devColor = DEVELOPING_STROKE_COLOR;
+          if (dev.developing_divergence === "top_divergence") devColor = SELL_COLOR;
+          else if (dev.developing_divergence === "bottom_divergence") devColor = BUY_COLOR;
+
+          context.strokeStyle = devColor;
+          context.lineWidth = 1.5 * vpr;
+          context.setLineDash([2 * hpr, 3 * hpr]);
+          context.beginPath();
+          context.moveTo(dx1, dy1);
+          context.lineTo(dx2, dy2);
+          context.stroke();
+          context.setLineDash([]);
+
+          // Open hollow ring at the live end of the developing stroke.
+          context.beginPath();
+          context.arc(dx2, dy2, 3.5 * vpr, 0, Math.PI * 2);
+          context.fillStyle = "#ffffff";
+          context.fill();
+          context.strokeStyle = devColor;
+          context.lineWidth = 1.5 * vpr;
+          context.stroke();
+        }
+      }
+    }
+
     context.setLineDash([]);
   }
 
@@ -432,6 +468,37 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
   ): void {
     const fontSize = 9.5 * vpr;
     context.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+
+    // --- Developing divergence pill badge (背驰预警), if any ---
+    const devStroke = chan.developing_stroke;
+    const devDiv = devStroke?.developing_divergence ?? null;
+    if (devStroke && devDiv) {
+      const devX = toX(devStroke.end_timestamp);
+      const devY = toY(devStroke.end_price);
+      if (devX != null && devX >= 0 && devX <= bitmapWidth && devY != null) {
+        const isTop = devDiv === "top_divergence";
+        const text = isTop ? "Div↑?" : "Div↓?";
+        const color = isTop ? SELL_COLOR : BUY_COLOR;
+
+        const padX = 4 * vpr;
+        const padY = 1.5 * vpr;
+        const labelW = context.measureText(text).width + padX * 2;
+        const labelH = fontSize + padY * 2;
+        // Top divergence: badge above the price; bottom divergence: below.
+        let labelY = isTop ? devY - labelH - 6 * vpr : devY + 6 * vpr;
+        labelY = Math.max(4 * vpr, Math.min(labelY, bitmapHeight - labelH - 4 * vpr));
+        let labelX = devX - labelW / 2;
+        labelX = Math.max(2 * vpr, Math.min(labelX, bitmapWidth - labelW - 2 * vpr));
+
+        context.fillStyle = color;
+        context.beginPath();
+        context.roundRect(labelX, labelY, labelW, labelH, labelH / 2);
+        context.fill();
+        context.fillStyle = "#ffffff";
+        context.textBaseline = "middle";
+        context.fillText(text, labelX + padX, labelY + labelH / 2 + 0.5 * vpr);
+      }
+    }
 
     for (const sig of chan.signals) {
       const x = toX(sig.timestamp);

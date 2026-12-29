@@ -76,6 +76,23 @@ class Stroke(BaseModel):
     macd_peak: float = 0.0
 
 
+class DevelopingStroke(BaseModel):
+    direction: Literal["up", "down"]
+    start_timestamp: str
+    end_timestamp: str
+    start_raw_index: int
+    end_raw_index: int
+    start_price: float
+    end_price: float
+    bars_since_pivot: int
+    macd_area: float = 0.0
+    macd_peak: float = 0.0
+    developing_divergence: Literal["top_divergence", "bottom_divergence"] | None = None
+    area_ratio: float | None = None
+    peak_ratio: float | None = None
+    reference_stroke_index: int | None = None
+
+
 class Zhongshu(BaseModel):
     index: int
     start_timestamp: str
@@ -141,6 +158,7 @@ class ChanTimeframeAnalysis(BaseModel):
     trend_state: Literal["uptrend", "zhongshu_chop", "downtrend"] = "zhongshu_chop"
     price_vs_zhongshu: Literal["above_zg", "inside_zs", "below_zd", "no_zs"] = "no_zs"
     strokes: list[Stroke] = Field(default_factory=list)
+    developing_stroke: DevelopingStroke | None = None
 
 
 class IntervalNestingResult(BaseModel):

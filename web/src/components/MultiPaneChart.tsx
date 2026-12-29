@@ -304,6 +304,16 @@ const CHAN_LEGEND_OVERLAYS: {
     ),
   },
   {
+    id: "developing-stroke",
+    kind: "line",
+    style: { borderTop: "1.5px dotted #d97706" },
+    label: (
+      <>
+        <strong>Developing (未完成笔)</strong> Unconfirmed live swing
+      </>
+    ),
+  },
+  {
     id: "poc",
     kind: "line",
     style: { borderTop: "1.5px dashed #7c3aed" },

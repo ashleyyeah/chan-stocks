@@ -135,6 +135,23 @@ export interface Stroke {
   macd_peak: number;
 }
 
+export interface DevelopingStroke {
+  direction: StrokeDirection;
+  start_timestamp: string;
+  end_timestamp: string;
+  start_raw_index: number;
+  end_raw_index: number;
+  start_price: number;
+  end_price: number;
+  bars_since_pivot: number;
+  macd_area: number;
+  macd_peak: number;
+  developing_divergence: DivergenceKind | null;
+  area_ratio: number | null;
+  peak_ratio: number | null;
+  reference_stroke_index: number | null;
+}
+
 export interface Zhongshu {
   index: number;
   start_timestamp: string;
@@ -207,6 +224,7 @@ export interface ChanTimeframeAnalysis {
   trend_state: TrendState;
   price_vs_zhongshu: PriceVsZhongshu;
   strokes: Stroke[];
+  developing_stroke?: DevelopingStroke | null;
 }
 
 export interface IntervalNestingResult {
