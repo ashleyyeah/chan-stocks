@@ -150,6 +150,7 @@ class IntervalNestingResult(BaseModel):
     daily_confirmation: str
     near_weekly_key_smas: list[str] = Field(default_factory=list)
     strict_weekly_sell3_confirmed: bool = False
+    hourly_confirmation: str | None = None
 
 
 class PivotLevels(BaseModel):
@@ -188,6 +189,7 @@ class TickerAnalysis(BaseModel):
     hourly_indicators: IndicatorSnapshot | None = None
     weekly_chan: ChanTimeframeAnalysis
     daily_chan: ChanTimeframeAnalysis
+    hourly_chan: ChanTimeframeAnalysis | None = None
     interval_nesting: IntervalNestingResult
     pivots: PivotLevels
     directive: PortfolioDirective

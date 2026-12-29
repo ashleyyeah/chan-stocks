@@ -260,6 +260,9 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
           <div>{nesting.summary}</div>
           <div className="muted">Weekly: {nesting.weekly_context}</div>
           <div className="muted">Daily: {nesting.daily_confirmation}</div>
+          {nesting.hourly_confirmation && (
+            <div className="muted">1H: {nesting.hourly_confirmation}</div>
+          )}
           {nesting.near_weekly_key_smas.length > 0 && (
             <div className="muted mono">
               Near weekly SMAs: {nesting.near_weekly_key_smas.join(", ")}

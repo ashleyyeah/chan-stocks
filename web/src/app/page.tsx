@@ -206,6 +206,7 @@ export default function HomePage() {
   const chanForChart = useMemo(() => {
     if (!deepData) return null;
     if (timeframe === "1Week") return deepData.analysis.weekly_chan;
+    if (timeframe === "1Hour") return deepData.analysis.hourly_chan ?? null;
     return deepData.analysis.daily_chan;
   }, [deepData, timeframe]);
 

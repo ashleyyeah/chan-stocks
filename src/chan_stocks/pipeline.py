@@ -128,8 +128,21 @@ def analyze_ticker(
         merge_overlapping_zhongshus=config.chan.merge_overlapping_zhongshus,
     )
 
+    hourly_chan = (
+        analyze_chan_structure(
+            hourly_ind_df,
+            "1Hour",
+            overlap_tolerance_pct=config.chan.overlap_tolerance_pct,
+            merge_overlapping_zhongshus=config.chan.merge_overlapping_zhongshus,
+        )
+        if not hourly_ind_df.empty
+        else None
+    )
+
     # Interval nesting (区间套) cross-reference.
-    nesting = evaluate_interval_nesting(weekly_chan, daily_chan, weekly_snap, daily_snap)
+    nesting = evaluate_interval_nesting(
+        weekly_chan, daily_chan, weekly_snap, daily_snap, hourly_chan=hourly_chan
+    )
 
     # Exact pivot levels for entries / invalidation.
     pivots = compute_pivot_levels(weekly_chan, daily_chan, daily_snap)
@@ -201,6 +214,7 @@ def analyze_ticker(
         hourly_indicators=hourly_snap,
         weekly_chan=weekly_chan,
         daily_chan=daily_chan,
+        hourly_chan=hourly_chan,
         interval_nesting=nesting,
         pivots=pivots,
         directive=directive,

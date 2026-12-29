@@ -172,6 +172,11 @@ def _interval_nesting(t: TickerAnalysis) -> str:
         f"- **Summary:** {nesting.summary} (aligned: {'yes' if nesting.aligned else 'no'})",
         f"- **Weekly context:** {nesting.weekly_context}",
         f"- **Daily confirmation:** {nesting.daily_confirmation}",
+        *(
+            [f"- **Hourly confirmation:** {nesting.hourly_confirmation}"]
+            if nesting.hourly_confirmation
+            else []
+        ),
         f"- **Strict Weekly 3rd Sell:** {strict}",
         "",
     ]

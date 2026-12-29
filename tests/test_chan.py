@@ -443,3 +443,61 @@ def test_textbook_buy3_zhongshu_expansion() -> None:
     sig_types = {s.signal_type for s in sigs}
     assert "buy_3" in sig_types
     assert "zhongshu_expansion" in sig_types
+
+
+def _simple_nesting_inputs():
+    weekly_zs = Zhongshu(
+        index=0, start_timestamp="2024-01-01", end_timestamp="2024-06-01",
+        start_stroke_index=0, end_stroke_index=2, zg=520.0, zd=480.0, gg=530.0, dd=475.0, stroke_count=3,
+    )
+    weekly_chan = ChanTimeframeAnalysis(
+        timeframe="1Week", merged_bar_count=100, fractal_count=20, stroke_count=6,
+        active_zhongshu=weekly_zs, recent_zhongshus=[weekly_zs],
+        trend_state="zhongshu_chop", price_vs_zhongshu="inside_zs",
+    )
+    daily_zs = Zhongshu(
+        index=0, start_timestamp="2024-04-01", end_timestamp="2024-06-30",
+        start_stroke_index=0, end_stroke_index=2, zg=505.0, zd=490.0, gg=510.0, dd=488.0, stroke_count=3,
+    )
+    daily_chan = ChanTimeframeAnalysis(
+        timeframe="1Day", merged_bar_count=200, fractal_count=40, stroke_count=10,
+        active_zhongshu=daily_zs, recent_zhongshus=[daily_zs],
+        trend_state="zhongshu_chop", price_vs_zhongshu="inside_zs",
+    )
+    w_snap = IndicatorSnapshot(timestamp="2024-07-05", close=497.0)
+    d_snap = IndicatorSnapshot(timestamp="2024-07-05", close=497.0)
+    return weekly_chan, daily_chan, w_snap, d_snap
+
+
+def test_interval_nesting_hourly_confirmation_none_without_hourly() -> None:
+    weekly_chan, daily_chan, w_snap, d_snap = _simple_nesting_inputs()
+    res = evaluate_interval_nesting(weekly_chan, daily_chan, w_snap, d_snap)
+    assert res.hourly_confirmation is None
+
+
+def test_interval_nesting_hourly_buy2_near_key_pivot() -> None:
+    weekly_chan, daily_chan, w_snap, d_snap = _simple_nesting_inputs()
+    # Daily close 497.0 is within 2.5% of the Daily ZD (490.0).
+    hourly_zs = Zhongshu(
+        index=0, start_timestamp="2024-06-10", end_timestamp="2024-07-01",
+        start_stroke_index=0, end_stroke_index=2, zg=500.0, zd=494.0, gg=502.0, dd=492.0, stroke_count=3,
+    )
+    hourly_chan = ChanTimeframeAnalysis(
+        timeframe="1Hour", merged_bar_count=500, fractal_count=80, stroke_count=20,
+        active_zhongshu=hourly_zs, recent_zhongshus=[hourly_zs],
+        latest_signal=ChanSignal(
+            signal_type="buy_2", label="Buy 2 (二买)", timestamp="2024-07-05",
+            price=496.0, stroke_index=19, zhongshu_index=0, details="Hourly higher low near pivot",
+        ),
+        trend_state="uptrend", price_vs_zhongshu="above_zg",
+    )
+    res = evaluate_interval_nesting(
+        weekly_chan, daily_chan, w_snap, d_snap, hourly_chan=hourly_chan
+    )
+    assert res.hourly_confirmation is not None
+    assert "Hourly trend" in res.hourly_confirmation
+    assert "Buy 2 (二买)" in res.hourly_confirmation
+    assert "early 1H" in res.hourly_confirmation
+    assert "near key pivot" in res.hourly_confirmation
+    assert res.summary.startswith("Early 1H timing cue:")
+    assert "Buy 2 (二买)" in res.summary

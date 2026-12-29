@@ -216,6 +216,7 @@ export interface IntervalNestingResult {
   daily_confirmation: string;
   near_weekly_key_smas: string[];
   strict_weekly_sell3_confirmed: boolean;
+  hourly_confirmation?: string | null;
 }
 
 export interface PivotLevels {
@@ -258,6 +259,7 @@ export interface TickerAnalysis {
   hourly_indicators: IndicatorSnapshot | null;
   weekly_chan: ChanTimeframeAnalysis;
   daily_chan: ChanTimeframeAnalysis;
+  hourly_chan?: ChanTimeframeAnalysis | null;
   interval_nesting: IntervalNestingResult;
   pivots: PivotLevels;
   directive: PortfolioDirective;

@@ -130,6 +130,7 @@ def _render_ticker_html(t: TickerAnalysis, report_dir: Path) -> str:
             <li><strong>Summary:</strong> {esc(t.interval_nesting.summary)}</li>
             <li><strong>Weekly:</strong> {esc(t.interval_nesting.weekly_context)}</li>
             <li><strong>Daily:</strong> {esc(t.interval_nesting.daily_confirmation)}</li>
+            {f"<li><strong>Hourly:</strong> {esc(t.interval_nesting.hourly_confirmation)}</li>" if t.interval_nesting.hourly_confirmation else ""}
             <li><strong>Strict Weekly 3rd Sell:</strong> {"Confirmed" if t.interval_nesting.strict_weekly_sell3_confirmed else "Not confirmed"}</li>
           </ul>
         </div>

@@ -103,3 +103,29 @@ def test_cli_run_and_analyze_offline(tmp_path: Path, capsys) -> None:
     assert rc_analyze == 0
     captured_json = capsys.readouterr()
     assert '"symbol": "SPY"' in captured_json.out
+
+
+def test_analyze_ticker_populates_hourly_chan_only_when_hourly_bars_stored(tmp_path: Path) -> None:
+    from chan_stocks.pipeline import analyze_ticker
+
+    db_path = tmp_path / "market_data.db"
+    store = MarketDataStore(db_path)
+    daily_df = make_oscillating_series(n_bars=1200, base_price=400.0)
+    store.upsert_bars("SPY", "1Day", daily_df)
+
+    config = AppConfig(
+        watchlist=[WatchlistItem(symbol="SPY", asset_class="core_etf")],
+        data=DataConfig(db_path=db_path, include_live_bar=False),
+        reporting=ReportingConfig(output_dir=tmp_path / "reports", generate_charts_for="none"),
+    )
+
+    # Only daily bars stored -> hourly_chan is None.
+    analysis = analyze_ticker("SPY", "core_etf", store, None, config, generate_chart=False)
+    assert analysis.hourly_chan is None
+
+    # Add hourly bars -> hourly_chan populated with 1Hour timeframe.
+    hourly_df = make_oscillating_series(n_bars=800, base_price=400.0)
+    store.upsert_bars("SPY", "1Hour", hourly_df)
+    analysis_with_hourly = analyze_ticker("SPY", "core_etf", store, None, config, generate_chart=False)
+    assert analysis_with_hourly.hourly_chan is not None
+    assert analysis_with_hourly.hourly_chan.timeframe == "1Hour"

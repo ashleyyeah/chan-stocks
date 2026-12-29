@@ -861,6 +861,7 @@ def evaluate_interval_nesting(
     daily_chan: ChanTimeframeAnalysis,
     weekly_indicators: IndicatorSnapshot,
     daily_indicators: IndicatorSnapshot,
+    hourly_chan: ChanTimeframeAnalysis | None = None,
 ) -> IntervalNestingResult:
     """Cross-reference Weekly structure/key SMAs with Daily Buy/Sell 1-3 signals (区间套)."""
     close = daily_indicators.close
@@ -960,6 +961,48 @@ def evaluate_interval_nesting(
             "daily support/resistance levels."
         )
 
+    # Hourly (1H) interval-nesting confirmation.
+    hourly_confirmation: str | None = None
+    if hourly_chan is not None:
+        hourly_trend_text = trend_labels.get(hourly_chan.trend_state, hourly_chan.trend_state)
+        hourly_confirmation = f"Hourly trend: {hourly_trend_text}" + (
+            f" (latest signal: {hourly_chan.latest_signal.label})" if hourly_chan.latest_signal else ""
+        )
+
+        # Is Daily close within 2.5% of any key Weekly/Daily pivot?
+        candidate_pivots: list[float] = []
+        if weekly_chan.active_zhongshu is not None:
+            candidate_pivots.extend(
+                [weekly_chan.active_zhongshu.zg, weekly_chan.active_zhongshu.zd]
+            )
+        if daily_chan.active_zhongshu is not None:
+            candidate_pivots.extend([daily_chan.active_zhongshu.zg, daily_chan.active_zhongshu.zd])
+        if daily_indicators.volume_profile and daily_indicators.volume_profile.poc:
+            candidate_pivots.append(daily_indicators.volume_profile.poc)
+        near_key_pivot = any(
+            abs(close - pivot) / pivot <= 0.025 for pivot in candidate_pivots if pivot
+        ) or bool(near_smas)
+
+        if (
+            near_key_pivot
+            and hourly_chan.latest_signal is not None
+            and hourly_chan.latest_signal.signal_type
+            in {"buy_1", "buy_2", "buy_3", "sell_1", "sell_2", "sell_3"}
+        ):
+            hourly_confirmation += (
+                f" — early 1H {hourly_chan.latest_signal.label} firing near key pivot"
+            )
+            if not (
+                strict_weekly_sell3_confirmed
+                or (bullish_weekly and bullish_daily)
+                or (bearish_weekly and bearish_daily)
+                or (near_smas and bullish_daily)
+            ):
+                summary = (
+                    f"Early 1H timing cue: {hourly_chan.latest_signal.label} near a key "
+                    "Weekly/Daily pivot — follow the weekly position cap and watch confirmation."
+                )
+
     return IntervalNestingResult(
         aligned=aligned,
         summary=summary,
@@ -967,4 +1010,5 @@ def evaluate_interval_nesting(
         daily_confirmation=daily_confirmation,
         near_weekly_key_smas=near_smas,
         strict_weekly_sell3_confirmed=strict_weekly_sell3_confirmed,
+        hourly_confirmation=hourly_confirmation,
     )

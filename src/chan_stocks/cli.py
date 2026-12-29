@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from pathlib import Path
 
 from chan_stocks.config import load_app_config, load_env_settings
 from chan_stocks.data import MarketDataStore, build_data_provider
@@ -276,6 +277,7 @@ def _cmd_serve(args: argparse.Namespace, config_path: str | None) -> int:
             host=args.host,
             port=args.port,
             reload=True,
+            reload_dirs=[str(Path(__file__).resolve().parent)],
         )
     else:
         config = load_app_config(config_path)
