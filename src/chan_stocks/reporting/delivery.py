@@ -316,7 +316,12 @@ def send_slack_notification(markdown: str, webhook_url: str) -> bool:
         return False
 
 
-def send_email_report(subject: str, markdown: str, env: EnvSettings) -> bool:
+def send_email_report(
+    subject: str,
+    markdown: str,
+    env: EnvSettings,
+    html_body: str | None = None,
+) -> bool:
     """Send the report over SMTP when host/from/to are configured."""
     if not (env.smtp_host and env.smtp_from and env.smtp_to):
         return False
@@ -326,6 +331,8 @@ def send_email_report(subject: str, markdown: str, env: EnvSettings) -> bool:
         message["From"] = env.smtp_from
         message["To"] = env.smtp_to
         message.set_content(markdown)
+        if html_body and html_body.strip():
+            message.add_alternative(html_body, subtype="html")
 
         with smtplib.SMTP(env.smtp_host, env.smtp_port, timeout=30) as smtp:
             smtp.ehlo()

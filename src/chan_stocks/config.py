@@ -75,6 +75,7 @@ class EnvSettings(BaseSettings):
 
     llm_provider: Literal["auto", "openai", "anthropic", "gemini", "template"] = "auto"
     openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-4o-mini"
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-3-5-sonnet-latest"

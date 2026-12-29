@@ -290,7 +290,12 @@ def run_morning_report(
 
     email_sent = False
     if config.reporting.send_email:
-        email_sent = send_email_report(f"Chan-Stocks Morning Report {day}", markdown, env)
+        email_sent = send_email_report(
+            f"Chan-Stocks Morning Report {day}",
+            markdown,
+            env,
+            html_body=html_path.read_text(encoding="utf-8"),
+        )
 
     return {
         "payload": payload,

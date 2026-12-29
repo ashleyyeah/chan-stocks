@@ -394,3 +394,75 @@ def test_chartlists_crud(client: TestClient) -> None:
 
     final = client.get("/api/chartlists")
     assert [c["name"] for c in final.json()["chartlists"]] == ["Default Watchlist"]
+
+def _write_report_files(
+    reports_dir: Path, day: str, markdown: str = "# Morning Report\n", with_html: bool = True, with_json: bool = True
+) -> None:
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    (reports_dir / f"{day}_morning_report.md").write_text(markdown, encoding="utf-8")
+    if with_html:
+        (reports_dir / f"{day}_morning_report.html").write_text("<html></html>", encoding="utf-8")
+    if with_json:
+        (reports_dir / f"{day}_analysis.json").write_text("{}", encoding="utf-8")
+
+
+def test_list_reports_returns_newest_first_metadata(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    reports_dir = tmp_path / "reports"
+
+    # Empty output_dir -> empty list (directory may not even exist yet).
+    assert client.get("/api/reports").json() == {"reports": []}
+
+    _write_report_files(reports_dir, "2024-06-03")
+    _write_report_files(reports_dir, "2024-06-04", with_html=False)
+    # Non-matching files must be ignored.
+    (reports_dir / "notes.txt").write_text("ignore me", encoding="utf-8")
+
+    resp = client.get("/api/reports")
+    assert resp.status_code == 200
+    reports = resp.json()["reports"]
+    assert [r["filename"] for r in reports] == [
+        "2024-06-04_morning_report.md",
+        "2024-06-03_morning_report.md",
+    ]
+
+    newest, oldest = reports[0], reports[1]
+    assert newest["date"] == "2024-06-04"
+    assert newest["has_html"] is False
+    assert newest["has_json"] is True
+    assert newest["size_bytes"] == len("# Morning Report\n")
+
+    assert oldest["date"] == "2024-06-03"
+    assert oldest["has_html"] is True
+    assert oldest["has_json"] is True
+
+
+def test_get_report_content_and_validation_errors(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    reports_dir = tmp_path / "reports"
+    _write_report_files(reports_dir, "2024-06-03", markdown="# Morning Report\n\nBody text.\n")
+
+    ok = client.get("/api/reports/2024-06-03_morning_report.md")
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["filename"] == "2024-06-03_morning_report.md"
+    assert body["date"] == "2024-06-03"
+    assert body["markdown"] == "# Morning Report\n\nBody text.\n"
+
+    # Valid format but missing file -> 404.
+    missing = client.get("/api/reports/2025-01-01_morning_report.md")
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "Report not found."
+
+    # Invalid filenames (wrong shape) -> 400. Path traversal is rejected too:
+    # literal `../` and percent-encoded `%2F` never reach the handler's file
+    # access (httpx/Starlette normalize or 404 them before reading any file).
+    for bad in ("foo.md", "2024-6-3_morning_report.md", "2024-06-03_morning_report.html"):
+        resp = client.get(f"/api/reports/{bad}")
+        assert resp.status_code == 400, f"expected 400 for {bad!r}, got {resp.status_code}"
+        assert resp.json()["detail"] == "Invalid report filename."
+
+    # Traversal attempts must not leak file contents (400 or router 404).
+    for bad in ("../secrets.txt", "..%2Fsecrets.txt"):
+        resp = client.get(f"/api/reports/{bad}")
+        assert resp.status_code in (400, 404)

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Literal
 
 import pandas as pd
@@ -35,6 +37,8 @@ from chan_stocks.pipeline import analyze_ticker, run_morning_report
 logger = logging.getLogger(__name__)
 
 Timeframe = Literal["1Week", "1Day", "1Hour"]
+
+_REPORT_FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_morning_report\.md$")
 
 
 class ReportRequest(BaseModel):
@@ -377,6 +381,43 @@ def create_app(
             "json_path": str(result["json_path"]),
             "markdown": result["markdown"],
             "payload": payload.model_dump(),
+        }
+
+    @app.get("/api/reports")
+    def list_reports() -> dict:
+        """List saved Morning Reports (newest first) with companion-file metadata."""
+        out_dir = Path(config.reporting.output_dir)
+        reports: list[dict] = []
+        if out_dir.exists():
+            for f in sorted(out_dir.iterdir(), reverse=True):
+                m = _REPORT_FILENAME_RE.match(f.name)
+                if not m or not f.is_file():
+                    continue
+                day = m.group(1)
+                reports.append(
+                    {
+                        "filename": f.name,
+                        "date": day,
+                        "has_html": (out_dir / f"{day}_morning_report.html").exists(),
+                        "has_json": (out_dir / f"{day}_analysis.json").exists(),
+                        "size_bytes": f.stat().st_size,
+                    }
+                )
+        return {"reports": reports}
+
+    @app.get("/api/reports/{filename}")
+    def get_report(filename: str) -> dict:
+        """Return the Markdown content of one saved Morning Report."""
+        m = _REPORT_FILENAME_RE.match(filename)
+        if not m:
+            raise HTTPException(status_code=400, detail="Invalid report filename.")
+        path = Path(config.reporting.output_dir) / filename
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Report not found.")
+        return {
+            "filename": filename,
+            "date": m.group(1),
+            "markdown": path.read_text(encoding="utf-8"),
         }
 
     @app.get("/api/chartlists")

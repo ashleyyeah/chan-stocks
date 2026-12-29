@@ -269,8 +269,11 @@ def render_template_report(payload: MorningReportPayload) -> str:
 # --- LLM providers ------------------------------------------------------------
 
 
+_DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+
 def _resolve_auto_provider(env: EnvSettings) -> str:
-    if env.openai_api_key:
+    if env.openai_api_key or env.openai_base_url.strip().rstrip("/") != _DEFAULT_OPENAI_BASE_URL:
         return "openai"
     if env.anthropic_api_key:
         return "anthropic"
@@ -280,10 +283,14 @@ def _resolve_auto_provider(env: EnvSettings) -> str:
 
 
 def _call_openai(payload_json: str, env: EnvSettings) -> str:
-    with httpx.Client(timeout=60.0) as client:
+    url = f"{env.openai_base_url.strip().rstrip('/')}/chat/completions"
+    headers: dict[str, str] = {}
+    if env.openai_api_key:
+        headers["Authorization"] = f"Bearer {env.openai_api_key}"
+    with httpx.Client(timeout=120.0) as client:
         resp = client.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {env.openai_api_key}"},
+            url,
+            headers=headers,
             json={
                 "model": env.openai_model,
                 "messages": [

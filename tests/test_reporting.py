@@ -29,6 +29,10 @@ from chan_stocks.reporting import (
     send_slack_notification,
     synthesize_morning_report,
 )
+from chan_stocks.reporting.synthesizer import (
+    _call_openai,
+    _resolve_auto_provider,
+)
 from tests.conftest import make_ohlcv_from_closes, make_oscillating_series
 
 
@@ -138,6 +142,114 @@ def test_save_markdown_report_and_unconfigured_delivery(tmp_path: Path) -> None:
     # Empty webhook / unconfigured SMTP must be no-ops returning False (no network).
     assert send_slack_notification("hi", "") is False
     assert send_email_report("subj", "body", EnvSettings()) is False
+
+
+def test_resolve_auto_provider_prefers_custom_openai_base_url() -> None:
+    # No API key at all, but a custom (local llama-server) base URL selects openai.
+    env = EnvSettings(
+        llm_provider="auto",
+        openai_api_key="",
+        openai_base_url="http://127.0.0.1:8080/v1",
+        anthropic_api_key="sk-ant-fake",
+        gemini_api_key="fake",
+    )
+    assert _resolve_auto_provider(env) == "openai"
+
+    # Default base URL with no key falls through to Anthropic -> template.
+    env_default = EnvSettings(
+        llm_provider="auto",
+        openai_api_key="",
+        anthropic_api_key="sk-ant-fake",
+    )
+    assert _resolve_auto_provider(env_default) == "anthropic"
+
+    env_blank = EnvSettings(llm_provider="auto")
+    assert _resolve_auto_provider(env_blank) == "template"
+
+
+def test_call_openai_uses_custom_base_url_without_auth(monkeypatch) -> None:
+    import httpx
+
+    captured: dict = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": "# Morning Report"}}]}
+
+    def fake_post(self, url: str, headers=None, **kwargs):
+        captured["url"] = url
+        captured["headers"] = headers or {}
+        captured["timeout"] = self.timeout
+        return _FakeResponse()
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+
+    env = EnvSettings(
+        openai_api_key="",
+        openai_base_url="http://127.0.0.1:8080/v1/",
+        openai_model="qwen3",
+    )
+    result = _call_openai('{"tickers": []}', env)
+
+    assert result == "# Morning Report"
+    assert captured["url"] == "http://127.0.0.1:8080/v1/chat/completions"
+    assert "Authorization" not in captured["headers"]
+    assert captured["timeout"] == httpx.Timeout(120.0)
+
+    # With an API key, the bearer header is attached.
+    env_keyed = EnvSettings(openai_api_key="sk-test")
+    _call_openai("{}", env_keyed)
+    assert captured["url"] == "https://api.openai.com/v1/chat/completions"
+    assert captured["headers"]["Authorization"] == "Bearer sk-test"
+
+
+def test_send_email_report_with_html_alternative(monkeypatch) -> None:
+    import smtplib
+    from unittest.mock import MagicMock
+
+    sent_messages: list = []
+
+    def fake_smtp(*args, **kwargs):
+        smtp = MagicMock()
+        smtp.__enter__.return_value = smtp
+        smtp.has_extn.return_value = False
+
+        def send_message(message):
+            sent_messages.append(message)
+
+        smtp.send_message.side_effect = send_message
+        return smtp
+
+    monkeypatch.setattr(smtplib, "SMTP", fake_smtp)
+
+    env = EnvSettings(
+        smtp_host="smtp.example.com",
+        smtp_from="bot@example.com",
+        smtp_to="me@example.com",
+    )
+    ok = send_email_report("subj", "plain body", env, html_body="<h1>Report</h1>")
+    assert ok is True
+    assert len(sent_messages) == 1
+    msg = sent_messages[0]
+    payloads = msg.get_payload()
+    assert len(payloads) == 2
+    subtypes = sorted(p.get_content_type() for p in payloads)
+    assert subtypes == ["text/html", "text/plain"]
+    text_part = next(p for p in payloads if p.get_content_type() == "text/plain")
+    html_part = next(p for p in payloads if p.get_content_type() == "text/html")
+    # set_content() appends a trailing newline to the plain-text part.
+    assert text_part.get_payload(decode=True).decode("utf-8").strip() == "plain body"
+    assert html_part.get_payload(decode=True).decode("utf-8").strip() == "<h1>Report</h1>"
+
+    # Without html_body, only the plain-text part is sent.
+    ok = send_email_report("subj2", "plain only", env)
+    assert ok is True
+    msg2 = sent_messages[1]
+    assert msg2.get_content_type() == "text/plain"
+    assert msg2.get_payload() is not None and not isinstance(msg2.get_payload(), list)
 
 
 def test_generate_ticker_chart_without_macd_or_pmo(tmp_path: Path) -> None:
