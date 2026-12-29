@@ -12,9 +12,9 @@ import {
   generateMorningReport,
   type ReportResponse,
   type TickerAnalysis,
-  type Zhongshu,
 } from "@/lib/api";
 import MarkdownView from "./MarkdownView";
+import PriceRangeGauge from "./PriceRangeGauge";
 
 interface AnalysisSidebarProps {
   analysis: TickerAnalysis | null;
@@ -33,33 +33,6 @@ function fmtPrice(v: number | null | undefined): string {
 function fmtTimestamp(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
-}
-
-function ZhongshuRow({ label, zs }: { label: string; zs: Zhongshu | null }) {
-  if (!zs) {
-    return (
-      <div className="row" style={{ fontSize: 12 }}>
-        <strong>{label}:</strong>
-        <span className="muted">no active range</span>
-      </div>
-    );
-  }
-  return (
-    <div className="row" style={{ fontSize: 12, gap: 6 }}>
-      <strong>{label}:</strong>
-      <span className="mono">
-        Support {zs.zd.toFixed(2)} – Resistance {zs.zg.toFixed(2)}
-      </span>
-      <span className="muted mono">ZD–ZG</span>
-      <span className="muted mono">
-        Outer {zs.dd.toFixed(2)}–{zs.gg.toFixed(2)}
-      </span>
-      <span className="badge neutral">
-        {zs.level >= 2 ? "L2 (9-swing)" : "L1"}
-      </span>
-      <span className="muted">{zs.stroke_count} swings</span>
-    </div>
-  );
 }
 
 export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
@@ -170,9 +143,20 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
       {/* ---- Consolidation range summaries ---- */}
       <div className="card">
         <div className="card-title">Consolidation Ranges (中枢)</div>
-        <div className="stack" style={{ gap: 4 }}>
-          <ZhongshuRow label="Weekly" zs={analysis.weekly_chan.active_zhongshu} />
-          <ZhongshuRow label="Daily" zs={analysis.daily_chan.active_zhongshu} />
+        <div className="stack" style={{ gap: 12 }}>
+          <PriceRangeGauge
+            label="Weekly"
+            zs={analysis.weekly_chan.active_zhongshu}
+            currentPrice={analysis.daily_indicators.close}
+            watchpoint={pivots.breakdown_level}
+          />
+          <PriceRangeGauge
+            label="Daily"
+            zs={analysis.daily_chan.active_zhongshu}
+            currentPrice={analysis.daily_indicators.close}
+            poc={pivots.daily_poc}
+            watchpoint={pivots.breakdown_level}
+          />
           {latestSignal ? (
             <div style={{ fontSize: 12 }}>
               <strong>Latest signal:</strong>{" "}
