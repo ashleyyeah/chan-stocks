@@ -3,7 +3,8 @@
 /**
  * Multi-pane TradingView Lightweight Charts v5 chart for a single symbol:
  *  - Pane 0: candles (StockCharts hollow/solid style) + EMA/SMA overlays +
- *    VolumeProfilePrimitive + Zhongshu / Watchpoint price lines.
+ *    VolumeProfilePrimitive + Zhongshu / Watchpoint / Weekly-Zhongshu
+ *    (周中枢) reference price lines.
  *  - Panes 1-6: synchronized indicator sub-panes (PMO, MACD, RSI, CCI,
  *    Slow Stochastic, StochRSI) created via the native v5 `paneIndex` API.
  */
@@ -27,6 +28,7 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type LineWidth,
   type Time,
 } from "lightweight-charts";
 import type {
@@ -49,6 +51,8 @@ interface MultiPaneChartProps {
   bars: OhlcvBar[];
   series: IndicatorPoint[];
   chan: ChanTimeframeAnalysis | null;
+  /** Weekly analysis, used for the optional Weekly Zhongshu box on Daily. */
+  weeklyChan?: ChanTimeframeAnalysis | null;
   pivots: PivotLevels | null;
   height?: number;
 }
@@ -112,6 +116,25 @@ function fmt(v: number | null, digits = 2): string {
   return v == null ? "—" : v.toFixed(digits);
 }
 
+/**
+ * Signed % distance of a price level from the latest close for chart
+ * price-line titles, e.g. " (+4.1%)" / " (-2.1%)"; empty when the close is
+ * unavailable or non-positive.
+ */
+function fmtDist(level: number, close: number | null): string {
+  if (
+    !Number.isFinite(level) ||
+    close == null ||
+    !Number.isFinite(close) ||
+    close <= 0
+  ) {
+    return "";
+  }
+  const pct = ((level - close) / close) * 100;
+  const sign = pct >= 0 ? "+" : "-";
+  return ` (${sign}${Math.abs(pct).toFixed(1)}%)`;
+}
+
 // Stretch factors of the seven chart panes (Pane 0 main + six indicator panes).
 const PANE_STRETCH_FACTORS = [4.5, 1, 1, 1, 1, 1, 1] as const;
 
@@ -158,6 +181,23 @@ const CHAN_TOGGLE_LABELS: Record<keyof ChanOverlayOptions, string> = {
   showStrokes: "Strokes",
   showSignals: "Signals",
 };
+
+// Compact pill-toggle style shared by the overlay toggles, the Weekly Box
+// toggle, and the Legend button in the header strip.
+function togglePillStyle(active: boolean): CSSProperties {
+  return {
+    border: "1px solid",
+    borderColor: active ? "#2563eb" : "#cbd5e1",
+    background: active ? "rgba(37, 99, 235, 0.1)" : "#f8fafc",
+    color: active ? "#1d4ed8" : "#64748b",
+    borderRadius: 999,
+    padding: "1px 10px",
+    fontSize: 11,
+    fontWeight: 600,
+    lineHeight: 1.4,
+    cursor: "pointer",
+  };
+}
 
 // Signal pills for the Chan Theory legend. Colors mirror the canvas overlay
 // constants in chanOverlayPrimitive.ts (BUY_COLOR / SELL_COLOR /
@@ -236,7 +276,7 @@ const CHAN_LEGEND_OVERLAYS: {
     },
     label: (
       <>
-        <strong>[L2]</strong> Larger 9-swing range
+        <strong>[L2]</strong> Larger 9-swing range (九段升级)
       </>
     ),
   },
@@ -249,7 +289,7 @@ const CHAN_LEGEND_OVERLAYS: {
     },
     label: (
       <>
-        <strong>DD–GG</strong> Outer swing extremes
+        <strong>DD–GG</strong> Outer extremes (波动区间)
       </>
     ),
   },
@@ -291,6 +331,7 @@ export default function MultiPaneChart({
   bars,
   series,
   chan,
+  weeklyChan,
   pivots,
   height = 640,
 }: MultiPaneChartProps) {
@@ -665,6 +706,8 @@ export default function MultiPaneChart({
 
   // ---------- Chan overlay option toggles ----------
   const [showLegend, setShowLegend] = useState(true);
+  // Weekly Zhongshu (周中枢) reference lines drawn on the Daily chart.
+  const [showWeeklyBox, setShowWeeklyBox] = useState(true);
   const [chanToggles, setChanToggles] = useState<ChanOverlayOptions>({
     showBoxes: true,
     showStrokes: true,
@@ -739,13 +782,14 @@ export default function MultiPaneChart({
       color: string,
       lineStyle: LineStyle,
       title: string,
+      lineWidth: LineWidth = 1,
     ) => {
       if (!Number.isFinite(price)) return;
       priceLinesRef.current.push(
         refs.candle.createPriceLine({
           price,
           color,
-          lineWidth: 1,
+          lineWidth,
           lineStyle,
           axisLabelVisible: true,
           title,
@@ -753,22 +797,75 @@ export default function MultiPaneChart({
       );
     };
 
+    const lastBar = bars.length > 0 ? bars[bars.length - 1] : null;
+    const lastClose =
+      lastBar != null && lastBar.close != null && Number.isFinite(lastBar.close)
+        ? lastBar.close
+        : null;
+
     const zs = chan?.active_zhongshu ?? null;
     if (zs) {
-      add(zs.zg, "#2563eb", LineStyle.Dashed, `ZG ${zs.index}`);
-      add(zs.zd, "#2563eb", LineStyle.Dashed, `ZD ${zs.index}`);
+      add(
+        zs.zg,
+        "#2563eb",
+        LineStyle.Dashed,
+        `Resistance ZG${fmtDist(zs.zg, lastClose)}`,
+      );
+      add(
+        zs.zd,
+        "#2563eb",
+        LineStyle.Dashed,
+        `Support ZD${fmtDist(zs.zd, lastClose)}`,
+      );
       if (Math.abs(zs.gg - zs.zg) > 1e-9) {
-        add(zs.gg, "#93c5fd", LineStyle.Dotted, "GG");
+        add(
+          zs.gg,
+          "#93c5fd",
+          LineStyle.Dotted,
+          `Outer High GG${fmtDist(zs.gg, lastClose)}`,
+        );
       }
       if (Math.abs(zs.dd - zs.zd) > 1e-9) {
-        add(zs.dd, "#93c5fd", LineStyle.Dotted, "DD");
+        add(
+          zs.dd,
+          "#93c5fd",
+          LineStyle.Dotted,
+          `Outer Low DD${fmtDist(zs.dd, lastClose)}`,
+        );
       }
     }
 
     if (pivots?.breakdown_level != null) {
-      add(pivots.breakdown_level, "#ea580c", LineStyle.Dashed, "Watchpoint");
+      add(
+        pivots.breakdown_level,
+        "#ea580c",
+        LineStyle.Dashed,
+        `Watchpoint${fmtDist(pivots.breakdown_level, lastClose)}`,
+      );
     }
-  }, [chan, pivots]);
+
+    // Active Weekly Zhongshu (周中枢) reference lines on the Daily chart.
+    const wzs =
+      timeframe === "1Day" && showWeeklyBox
+        ? weeklyChan?.active_zhongshu ?? null
+        : null;
+    if (wzs) {
+      add(
+        wzs.zg,
+        "#6366f1",
+        LineStyle.LargeDashed,
+        `Weekly ZG (周中枢上沿)${fmtDist(wzs.zg, lastClose)}`,
+        2,
+      );
+      add(
+        wzs.zd,
+        "#6366f1",
+        LineStyle.LargeDashed,
+        `Weekly ZD (周中枢下沿)${fmtDist(wzs.zd, lastClose)}`,
+        2,
+      );
+    }
+  }, [chan, pivots, weeklyChan, timeframe, bars, showWeeklyBox]);
 
   // ---------- legend strip ----------
   const legend = useMemo(() => {
@@ -882,41 +979,27 @@ export default function MultiPaneChart({
               type="button"
               aria-pressed={chanToggles[key]}
               onClick={() => toggleChanOverlay(key)}
-              style={{
-                border: "1px solid",
-                borderColor: chanToggles[key] ? "#2563eb" : "#cbd5e1",
-                background: chanToggles[key]
-                  ? "rgba(37, 99, 235, 0.1)"
-                  : "#f8fafc",
-                color: chanToggles[key] ? "#1d4ed8" : "#64748b",
-                borderRadius: 999,
-                padding: "1px 10px",
-                fontSize: 11,
-                fontWeight: 600,
-                lineHeight: 1.4,
-                cursor: "pointer",
-              }}
+              style={togglePillStyle(chanToggles[key])}
             >
               {CHAN_TOGGLE_LABELS[key]}
             </button>
           ),
         )}
+        {timeframe === "1Day" && weeklyChan?.active_zhongshu && (
+          <button
+            type="button"
+            aria-pressed={showWeeklyBox}
+            onClick={() => setShowWeeklyBox((v) => !v)}
+            style={togglePillStyle(showWeeklyBox)}
+          >
+            Weekly Box
+          </button>
+        )}
         <button
           type="button"
           aria-pressed={showLegend}
           onClick={() => setShowLegend((v) => !v)}
-          style={{
-            border: "1px solid",
-            borderColor: showLegend ? "#2563eb" : "#cbd5e1",
-            background: showLegend ? "rgba(37, 99, 235, 0.1)" : "#f8fafc",
-            color: showLegend ? "#1d4ed8" : "#64748b",
-            borderRadius: 999,
-            padding: "1px 10px",
-            fontSize: 11,
-            fontWeight: 600,
-            lineHeight: 1.4,
-            cursor: "pointer",
-          }}
+          style={togglePillStyle(showLegend)}
         >
           Legend
         </button>

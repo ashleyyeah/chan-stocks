@@ -12,9 +12,9 @@ import {
   generateMorningReport,
   type ReportResponse,
   type TickerAnalysis,
+  type Zhongshu,
 } from "@/lib/api";
 import MarkdownView from "./MarkdownView";
-import PriceRangeGauge from "./PriceRangeGauge";
 
 interface AnalysisSidebarProps {
   analysis: TickerAnalysis | null;
@@ -33,6 +33,100 @@ function fmtPrice(v: number | null | undefined): string {
 function fmtTimestamp(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+
+// Position-tag colors for the Consolidation Ranges rows (green above /
+// blue in-range / red below), mirroring the chart price-line palette.
+const RANGE_ABOVE_COLOR = "#15803d";
+const RANGE_BELOW_COLOR = "#b91c1c";
+const RANGE_INSIDE_COLOR = "#1d4ed8";
+const RANGE_UNKNOWN_COLOR = "#64748b";
+
+interface RangeRowProps {
+  label: string;
+  zs: Zhongshu | null;
+  currentPrice: number | null;
+}
+
+/**
+ * Clean, scannable text row for one active Zhongshu (中枢) range: a header
+ * line (timeframe, level badge, swing count, colored %-position tag) plus a
+ * Support/Resistance line. Visual range context lives on the main chart's
+ * price lines instead of a horizontal sidebar gauge.
+ */
+function RangeRow({ label, zs, currentPrice }: RangeRowProps) {
+  if (!zs) {
+    return (
+      <div style={{ fontSize: 12 }}>
+        <strong>{label}</strong>{" "}
+        <span className="muted">no active range</span>
+      </div>
+    );
+  }
+
+  const isL2 = zs.upgraded || zs.level >= 2;
+  const price =
+    typeof currentPrice === "number" && Number.isFinite(currentPrice)
+      ? currentPrice
+      : null;
+
+  // Colored %-position tag relative to the [ZD, ZG] core range.
+  let posText: string;
+  let posColor: string;
+  if (price == null) {
+    posText = "—";
+    posColor = RANGE_UNKNOWN_COLOR;
+  } else if (price > zs.zg) {
+    const pct = ((price - zs.zg) / Math.max(1e-9, zs.zg)) * 100;
+    posText = `+${pct.toFixed(1)}% above resistance`;
+    posColor = RANGE_ABOVE_COLOR;
+  } else if (price < zs.zd) {
+    const pct = ((zs.zd - price) / Math.max(1e-9, zs.zd)) * 100;
+    posText = `-${pct.toFixed(1)}% below support`;
+    posColor = RANGE_BELOW_COLOR;
+  } else {
+    const posPct = Math.round(
+      ((price - zs.zd) / Math.max(1e-9, zs.zg - zs.zd)) * 100,
+    );
+    posText = `In range (${posPct}%)`;
+    posColor = RANGE_INSIDE_COLOR;
+  }
+
+  const showOuter = zs.dd < zs.zd || zs.gg > zs.zg;
+
+  return (
+    <div className="stack" style={{ gap: 2 }}>
+      <div
+        className="row"
+        style={{ gap: 6, fontSize: 12, justifyContent: "space-between" }}
+      >
+        <span className="row" style={{ gap: 6 }}>
+          <strong>{label}</strong>
+          <span className="badge neutral">
+            {isL2 ? "L2 · 九段升级" : "L1"}
+          </span>
+          <span className="muted">{zs.stroke_count} swings (笔)</span>
+        </span>
+        <span
+          style={{ color: posColor, fontWeight: 600, whiteSpace: "nowrap" }}
+        >
+          {posText}
+        </span>
+      </div>
+      <div className="mono" style={{ fontSize: 12 }}>
+        Support {fmtPrice(zs.zd)} – Resistance {fmtPrice(zs.zg)}{" "}
+        <span className="muted">(ZD–ZG)</span>
+        {showOuter && (
+          <>
+            {" "}
+            <span className="muted">
+              Outer {fmtPrice(zs.dd)}–{fmtPrice(zs.gg)} (DD–GG)
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
@@ -144,18 +238,15 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
       <div className="card">
         <div className="card-title">Consolidation Ranges (中枢)</div>
         <div className="stack" style={{ gap: 12 }}>
-          <PriceRangeGauge
+          <RangeRow
             label="Weekly"
             zs={analysis.weekly_chan.active_zhongshu}
             currentPrice={analysis.daily_indicators.close}
-            watchpoint={pivots.breakdown_level}
           />
-          <PriceRangeGauge
+          <RangeRow
             label="Daily"
             zs={analysis.daily_chan.active_zhongshu}
             currentPrice={analysis.daily_indicators.close}
-            poc={pivots.daily_poc}
-            watchpoint={pivots.breakdown_level}
           />
           {latestSignal ? (
             <div style={{ fontSize: 12 }}>

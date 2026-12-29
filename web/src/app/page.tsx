@@ -418,6 +418,7 @@ export default function HomePage() {
               bars={deepData.ohlcv.bars}
               series={deepData.indicators.series}
               chan={chanForChart}
+              weeklyChan={deepData.analysis.weekly_chan}
               pivots={deepData.analysis.pivots}
               height={640}
             />
