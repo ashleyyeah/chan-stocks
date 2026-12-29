@@ -248,7 +248,7 @@ def evaluate_portfolio_rules(
             zd = _fmt_level(pivots.weekly_zd)
             zg = _fmt_level(pivots.weekly_zg)
             strategy_action = (
-                f"Sideways weekly range ({zd}–{zg}) — hold {target_spy} SPY / {target_sgov} SGOV; "
+                f"Weekly consolidation (盘整, {zd}–{zg}) — hold {target_spy} SPY / {target_sgov} SGOV; "
                 f"buy dips near support ({zd}) and trim bounces near resistance ({zg}) in 401(k)."
             )
         else:

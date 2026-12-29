@@ -77,7 +77,7 @@ function radarBadgeClass(status: RadarStatus | undefined): string {
 
 const TREND_LABEL: Record<TrendState, string> = {
   uptrend: "Uptrend",
-  zhongshu_chop: "Zhongshu Chop",
+  zhongshu_chop: "Consolidation (盘整)",
   downtrend: "Downtrend",
 };
 

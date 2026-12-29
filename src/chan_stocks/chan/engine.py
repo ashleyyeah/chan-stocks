@@ -928,7 +928,7 @@ def evaluate_interval_nesting(
 
     trend_labels = {
         "uptrend": "uptrend",
-        "zhongshu_chop": "sideways range",
+        "zhongshu_chop": "consolidation (盘整)",
         "downtrend": "downtrend",
     }
     weekly_trend_text = trend_labels.get(weekly_chan.trend_state, weekly_chan.trend_state)

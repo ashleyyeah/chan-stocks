@@ -26,7 +26,7 @@ const RADAR_BADGE: Record<string, string> = {
 
 const REGIME_LABEL: Record<string, string> = {
   weekly_uptrend: "Weekly Uptrend",
-  weekly_zhongshu_chop: "Weekly Sideways Range",
+  weekly_zhongshu_chop: "Weekly Consolidation (盘整)",
   weekly_downtrend: "Weekly Downtrend (Defensive)",
 };
 
