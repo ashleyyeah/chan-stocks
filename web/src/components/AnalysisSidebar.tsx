@@ -2,8 +2,9 @@
 
 /**
  * Deterministic Chan Theory & Portfolio synthesis sidebar for the active
- * symbol: Action Radar, allocations, Zhongshu summaries, interval nesting,
- * pivot levels, plus a Morning Report generator with Markdown preview.
+ * symbol: Signal Overview, Zhongshu consolidation ranges, interval nesting,
+ * pivot levels, a Morning Report generator with Markdown preview, and a
+ * collapsed Portfolio & Tax Playbook card.
  */
 
 import { useEffect, useState } from "react";
@@ -135,6 +136,8 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
   const [reportError, setReportError] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  // Portfolio & Tax Playbook card stays collapsed by default.
+  const [playbookOpen, setPlaybookOpen] = useState(false);
 
   // Close the report modal on Escape.
   useEffect(() => {
@@ -181,9 +184,9 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
 
   return (
     <div className="stack" style={{ gap: 12 }}>
-      {/* ---- Action Radar & portfolio directive ---- */}
+      {/* ---- Signal overview ---- */}
       <div className="card">
-        <div className="card-title">Action Radar</div>
+        <div className="card-title">Signal Overview</div>
         <div className="row" style={{ marginBottom: 8 }}>
           <span className={radarBadge.className}>{radarBadge.label}</span>
           <span className="badge neutral">
@@ -191,45 +194,23 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
           </span>
         </div>
 
-        <div style={{ fontSize: 12 }} className="stack">
-          <div>
-            <strong>Target Allocation:</strong>{" "}
-            <span className="mono">
-              SPY {directive.target_spy_pct} · Individual{" "}
-              {directive.target_individual_pct} · SGOV {directive.target_sgov_pct}
-            </span>
-          </div>
-          <div>
-            <strong>Strategy Action:</strong> {directive.strategy_action}
-          </div>
-          <div>
-            <strong>Account Routing:</strong> {directive.account_routing}
-          </div>
+        {/* Concise strategy takeaway. */}
+        <div style={{ fontSize: 12, marginTop: 6 }}>
+          {directive.strategy_action}
         </div>
 
-        {directive.tax_guidance.length > 0 && (
-          <div style={{ marginTop: 8 }}>
-            <div className="card-title" style={{ marginBottom: 4 }}>
-              Tax Guidance
-            </div>
-            <ul style={{ fontSize: 12, paddingLeft: 18 }}>
-              {directive.tax_guidance.map((tip, i) => (
-                <li key={i}>{tip}</li>
-              ))}
-            </ul>
+        {/* Latest Daily signal, surfaced right under the takeaway. */}
+        {latestSignal ? (
+          <div style={{ fontSize: 12, marginTop: 6 }}>
+            <strong>Latest Daily signal:</strong>{" "}
+            <span className="badge">{latestSignal.label}</span>{" "}
+            <span className="muted mono">
+              @ {fmtPrice(latestSignal.price)} · {latestSignal.timestamp}
+            </span>
           </div>
-        )}
-
-        {directive.guardrail_notes.length > 0 && (
-          <div style={{ marginTop: 4 }}>
-            <div className="card-title" style={{ marginBottom: 4 }}>
-              Guardrails
-            </div>
-            <ul style={{ fontSize: 12, paddingLeft: 18 }} className="muted">
-              {directive.guardrail_notes.map((note, i) => (
-                <li key={i}>{note}</li>
-              ))}
-            </ul>
+        ) : (
+          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            No recent daily signals.
           </div>
         )}
       </div>
@@ -248,19 +229,6 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
             zs={analysis.daily_chan.active_zhongshu}
             currentPrice={analysis.daily_indicators.close}
           />
-          {latestSignal ? (
-            <div style={{ fontSize: 12 }}>
-              <strong>Latest signal:</strong>{" "}
-              <span className="badge">{latestSignal.label}</span>{" "}
-              <span className="muted mono">
-                @ {fmtPrice(latestSignal.price)} · {latestSignal.timestamp}
-              </span>
-            </div>
-          ) : (
-            <div style={{ fontSize: 12 }} className="muted">
-              No recent signals.
-            </div>
-          )}
         </div>
       </div>
 
@@ -353,6 +321,73 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
             </div>
           </div>
         )}
+      </div>
+
+      {/* ---- Portfolio & Tax Playbook (collapsed by default) ---- */}
+      <div className="card">
+        <details
+          open={playbookOpen}
+          onToggle={(e) => setPlaybookOpen(e.currentTarget.open)}
+        >
+          <summary
+            className="card-title"
+            style={{
+              cursor: "pointer",
+              marginBottom: 0,
+              listStyle: "none",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+            }}
+          >
+            <span>Portfolio &amp; Tax Playbook</span>
+            <span className="muted" style={{ fontSize: 11, fontWeight: 400 }}>
+              {playbookOpen ? "▾ Collapse" : "▸ Expand"}
+            </span>
+          </summary>
+          <div
+            className="stack"
+            style={{ marginTop: 10, gap: 8, fontSize: 12 }}
+          >
+            <div>
+              <strong>Target Allocation:</strong>{" "}
+              <span className="mono">
+                SPY {directive.target_spy_pct} · Individual{" "}
+                {directive.target_individual_pct} · SGOV{" "}
+                {directive.target_sgov_pct}
+              </span>
+            </div>
+            <div>
+              <strong>Account Routing:</strong> {directive.account_routing}
+            </div>
+
+            {directive.tax_guidance.length > 0 && (
+              <div>
+                <div className="card-title" style={{ marginBottom: 4 }}>
+                  Tax Guidance
+                </div>
+                <ul style={{ fontSize: 12, paddingLeft: 18 }}>
+                  {directive.tax_guidance.map((tip, i) => (
+                    <li key={i}>{tip}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {directive.guardrail_notes.length > 0 && (
+              <div>
+                <div className="card-title" style={{ marginBottom: 4 }}>
+                  Guardrails
+                </div>
+                <ul style={{ fontSize: 12, paddingLeft: 18 }} className="muted">
+                  {directive.guardrail_notes.map((note, i) => (
+                    <li key={i}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </details>
       </div>
 
       {/* ---- Morning Report modal ---- */}
