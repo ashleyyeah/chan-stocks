@@ -6,7 +6,7 @@
  * pivot levels, plus a Morning Report generator with Markdown preview.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   formatRadarBadge,
   generateMorningReport,
@@ -14,6 +14,7 @@ import {
   type TickerAnalysis,
   type Zhongshu,
 } from "@/lib/api";
+import MarkdownView from "./MarkdownView";
 
 interface AnalysisSidebarProps {
   analysis: TickerAnalysis | null;
@@ -27,6 +28,11 @@ const REGIME_LABEL: Record<string, string> = {
 
 function fmtPrice(v: number | null | undefined): string {
   return v == null || !Number.isFinite(v) ? "—" : v.toFixed(2);
+}
+
+function fmtTimestamp(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
 function ZhongshuRow({ label, zs }: { label: string; zs: Zhongshu | null }) {
@@ -61,6 +67,17 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  // Close the report modal on Escape.
+  useEffect(() => {
+    if (!reportOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setReportOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [reportOpen]);
 
   const onGenerateReport = async () => {
     setReportLoading(true);
@@ -248,35 +265,84 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
           </p>
         )}
         {report && (
-          <div style={{ marginTop: 10 }}>
+          <div className="stack" style={{ marginTop: 10, gap: 6 }}>
             <button
-              className="btn"
-              onClick={() => setReportOpen((v) => !v)}
-              style={{ fontSize: 12 }}
+              className="btn primary"
+              onClick={() => setReportOpen(true)}
             >
-              {reportOpen ? "▾ Hide report" : "▸ Show report"}
+              Open Report
             </button>
-            {reportOpen && (
-              <pre
-                className="mono"
-                style={{
-                  marginTop: 8,
-                  fontSize: 11,
-                  whiteSpace: "pre-wrap",
-                  background: "#f8fafc",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 6,
-                  padding: 10,
-                  maxHeight: 420,
-                  overflowY: "auto",
-                }}
-              >
-                {report.markdown}
-              </pre>
-            )}
+            <div className="muted" style={{ fontSize: 12 }}>
+              {report.provider_used} · generated{" "}
+              {fmtTimestamp(report.payload.generated_at)}
+            </div>
           </div>
         )}
       </div>
+
+      {/* ---- Morning Report modal ---- */}
+      {reportOpen && report && (
+        <div
+          className="report-modal-backdrop"
+          role="presentation"
+          onClick={() => setReportOpen(false)}
+        >
+          <div
+            className="report-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Morning Report"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="report-modal-header">
+              <span className="report-modal-title">Morning Report</span>
+              <span className="report-modal-meta">
+                <span className="badge neutral">{report.provider_used}</span>
+                <span>
+                  generated {fmtTimestamp(report.payload.generated_at)}
+                </span>
+              </span>
+              <button
+                className="btn"
+                style={{ fontSize: 12 }}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(report.markdown);
+                  } catch {
+                    const ta = document.createElement("textarea");
+                    ta.value = report.markdown;
+                    ta.style.position = "fixed";
+                    ta.style.opacity = "0";
+                    document.body.appendChild(ta);
+                    ta.select();
+                    try {
+                      document.execCommand("copy");
+                    } catch {
+                      /* clipboard unavailable */
+                    }
+                    document.body.removeChild(ta);
+                  }
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1600);
+                }}
+              >
+                {copied ? "Copied!" : "Copy Markdown"}
+              </button>
+              <button
+                className="btn report-modal-close"
+                aria-label="Close"
+                style={{ fontSize: 12 }}
+                onClick={() => setReportOpen(false)}
+              >
+                ✕ Close
+              </button>
+            </div>
+            <div className="report-modal-body">
+              <MarkdownView markdown={report.markdown} />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
