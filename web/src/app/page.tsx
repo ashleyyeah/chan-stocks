@@ -6,7 +6,7 @@
  * chart + analysis split.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AnalysisSidebar from "@/components/AnalysisSidebar";
 import CandleGlanceGrid from "@/components/CandleGlanceGrid";
 import MultiPaneChart from "@/components/MultiPaneChart";
@@ -95,8 +95,31 @@ export default function HomePage() {
   );
   const symbols = activeList?.symbols ?? [];
 
-  // Keep the selected symbol inside the active list.
+  // Deep-link support: `/?symbol=SPY` (e.g. from the /playbook watchlist).
+  // Read on mount via window.location.search (not useSearchParams) so static
+  // prerender does not require a Suspense boundary.
+  const requestedSymbolRef = useRef<string | null>(null);
   useEffect(() => {
+    const requested = new URLSearchParams(window.location.search)
+      .get("symbol")
+      ?.trim()
+      .toUpperCase();
+    if (requested) requestedSymbolRef.current = requested;
+  }, []);
+
+  // Keep the selected symbol inside the active list, honoring a pending
+  // ?symbol= deep-link (selected even when the ticker is not in the list and
+  // fetched on demand by /api/chan/{symbol}).
+  useEffect(() => {
+    const requested = requestedSymbolRef.current;
+    if (requested) {
+      setSymbol(requested);
+      setViewMode("deep");
+      // Keep the deep-link selection until the chartlists have arrived, so a
+      // late-loading list does not immediately override it.
+      if (symbols.length > 0) requestedSymbolRef.current = null;
+      return;
+    }
     if (symbols.length === 0) {
       setSymbol(null);
       return;

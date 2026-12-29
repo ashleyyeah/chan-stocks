@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   fetchChanStructure,
   fetchChartLists,
@@ -208,8 +209,14 @@ export default function PlaybookPage() {
                   if (!row || row.status === "loading") {
                     return (
                       <tr key={sym}>
-                        <td className="mono" style={{ fontWeight: 600 }}>
-                          {sym}
+                        <td>
+                          <Link
+                            href={`/?symbol=${encodeURIComponent(sym)}`}
+                            className="mono"
+                            style={{ fontWeight: 600 }}
+                          >
+                            {sym}
+                          </Link>
                         </td>
                         <td colSpan={5} className="muted">
                           Loading analysis…
@@ -220,8 +227,14 @@ export default function PlaybookPage() {
                   if (row.status === "error") {
                     return (
                       <tr key={sym}>
-                        <td className="mono" style={{ fontWeight: 600 }}>
-                          {sym}
+                        <td>
+                          <Link
+                            href={`/?symbol=${encodeURIComponent(sym)}`}
+                            className="mono"
+                            style={{ fontWeight: 600 }}
+                          >
+                            {sym}
+                          </Link>
                         </td>
                         <td colSpan={5} style={{ color: "var(--down)" }}>
                           {row.message}
@@ -234,8 +247,14 @@ export default function PlaybookPage() {
                   const d = a.directive;
                   return (
                     <tr key={sym}>
-                      <td className="mono" style={{ fontWeight: 600 }}>
-                        {sym}
+                      <td>
+                        <Link
+                          href={`/?symbol=${encodeURIComponent(sym)}`}
+                          className="mono"
+                          style={{ fontWeight: 600 }}
+                        >
+                          {sym}
+                        </Link>
                       </td>
                       <td>
                         <span

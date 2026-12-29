@@ -117,6 +117,31 @@ function fmt(v: number | null, digits = 2): string {
 }
 
 /**
+ * Normalize a chart crosshair `Time` into the plain `string | number` key
+ * used by bars/series ("YYYY-MM-DD" or unix seconds), or null when the time
+ * cannot be mapped back to a data point.
+ */
+function normalizeChartTime(t: Time | undefined): string | number | null {
+  if (typeof t === "string" || typeof t === "number") {
+    return t;
+  }
+  if (t && typeof t === "object" && "year" in t && "month" in t && "day" in t) {
+    return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+  }
+  return null;
+}
+
+/** Human-readable date label for a hovered bar/series time key. */
+function formatHoverTime(t: string | number): string {
+  if (typeof t === "string") return t;
+  const d = new Date(t * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(
+    d.getUTCDate(),
+  )} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+/**
  * Signed % distance of a price level from the latest close for chart
  * price-line titles, e.g. " (+4.1%)" / " (-2.1%)"; empty when the close is
  * unavailable or non-positive.
@@ -171,6 +196,7 @@ const PANE_OVERLAY_STYLE: CSSProperties = {
   fontSize: 10.5,
   lineHeight: 1.2,
   whiteSpace: "nowrap",
+  fontVariantNumeric: "tabular-nums",
 };
 
 const MA_LINE_OPTS = { priceLineVisible: false, lastValueVisible: false } as const;
@@ -353,6 +379,17 @@ export default function MultiPaneChart({
   const [paneTops, setPaneTops] = useState<number[]>(() =>
     fallbackPaneTops(height),
   );
+  // Time key ("YYYY-MM-DD" or unix seconds) of the bar under the crosshair,
+  // or null when the cursor is off the chart. The ref mirrors the state so
+  // the crosshair listener only re-renders when the time actually changes.
+  const [hoveredTime, setHoveredTime] = useState<string | number | null>(null);
+  const hoveredTimeRef = useRef<string | number | null>(null);
+
+  // Reset the hover readout whenever the symbol or timeframe switches.
+  useEffect(() => {
+    hoveredTimeRef.current = null;
+    setHoveredTime(null);
+  }, [symbol, timeframe]);
 
   const syncPaneTops = useCallback(() => {
     const chart = refsRef.current?.chart;
@@ -613,6 +650,27 @@ export default function MultiPaneChart({
       if (range) vp.setVisibleRange(range.from, range.to);
     });
 
+    // Dynamic crosshair hover readouts: publish the hovered bar's time key so
+    // the Pane 0 header strip and Panes 1-6 overlay labels follow the cursor.
+    const onCrosshairMove = (param: { point?: { x: number; y: number }; time?: Time }) => {
+      let next: string | number | null;
+      if (
+        !param.point ||
+        param.point.x < 0 ||
+        param.point.y < 0 ||
+        param.time === undefined
+      ) {
+        next = null;
+      } else {
+        next = normalizeChartTime(param.time);
+      }
+      if (next !== hoveredTimeRef.current) {
+        hoveredTimeRef.current = next;
+        setHoveredTime(next);
+      }
+    };
+    chart.subscribeCrosshairMove(onCrosshairMove);
+
     refsRef.current = {
       chart,
       candle,
@@ -655,6 +713,7 @@ export default function MultiPaneChart({
     return () => {
       cancelAnimationFrame(rafId);
       observer.disconnect();
+      chart.unsubscribeCrosshairMove(onCrosshairMove);
       priceLinesRef.current = [];
       refsRef.current = null;
       chart.remove();
@@ -877,42 +936,74 @@ export default function MultiPaneChart({
     }
   }, [chan, pivots, weeklyChan, timeframe, bars, showWeeklyBox]);
 
+  // ---------- hover lookup maps ----------
+  const barByTime = useMemo(
+    () => new Map(bars.map((b) => [b.time, b])),
+    [bars],
+  );
+  const seriesByTime = useMemo(
+    () => new Map(series.map((p) => [p.time, p])),
+    [series],
+  );
+
   // ---------- legend strip ----------
   const legend = useMemo(() => {
     const lastBar = bars.length > 0 ? bars[bars.length - 1] : null;
-    let close: number | null = null;
-    if (lastBar && lastBar.close != null) close = lastBar.close;
+    const activeBar =
+      hoveredTime != null ? barByTime.get(hoveredTime) ?? null : null;
+    const activePoint =
+      hoveredTime != null ? seriesByTime.get(hoveredTime) ?? null : null;
+
+    // Hovered-bar value when the crosshair is over a bar, latest-bar value
+    // otherwise.
+    const pickVal = (key: NumericIndicatorKey): number | null => {
+      if (hoveredTime != null) return activePoint?.[key] ?? null;
+      return lastOf(series, key);
+    };
+
+    const bar = activeBar ?? lastBar;
 
     return {
-      close: fmt(close),
-      ema21: fmt(lastOf(series, "ema_21")),
-      sma50: fmt(lastOf(series, "sma_50")),
-      sma120: fmt(lastOf(series, "sma_120")),
-      sma200: fmt(lastOf(series, "sma_200")),
+      dateLabel: hoveredTime != null ? formatHoverTime(hoveredTime) : null,
+      open: fmt(bar?.open ?? null),
+      high: fmt(bar?.high ?? null),
+      low: fmt(bar?.low ?? null),
+      close: fmt(bar?.close ?? null),
+      ema21: fmt(pickVal("ema_21")),
+      sma50: fmt(pickVal("sma_50")),
+      sma120: fmt(pickVal("sma_120")),
+      sma200: fmt(pickVal("sma_200")),
     };
-  }, [bars, series]);
+  }, [bars, series, hoveredTime, barByTime, seriesByTime]);
 
   // ---------- per-pane overlay labels (Panes 1-6) ----------
   const paneLabels = useMemo(() => {
-    const macdHistNum = lastOf(series, "macd_hist");
+    const activePoint =
+      hoveredTime != null ? seriesByTime.get(hoveredTime) ?? null : null;
+    const pickVal = (key: NumericIndicatorKey): number | null => {
+      if (hoveredTime != null) return activePoint?.[key] ?? null;
+      return lastOf(series, key);
+    };
+
+    const macdHistNum = pickVal("macd_hist");
     return [
       {
         title: "PMO(35,20,10)",
         values: [
-          { color: "#0f172a", text: fmt(lastOf(series, "pmo")) },
+          { color: "#0f172a", text: fmt(pickVal("pmo")) },
           {
             color: "#b91c1c",
-            text: `Signal ${fmt(lastOf(series, "pmo_signal"))}`,
+            text: `Signal ${fmt(pickVal("pmo_signal"))}`,
           },
         ],
       },
       {
         title: "MACD(12,26,9)",
         values: [
-          { color: "#2563eb", text: fmt(lastOf(series, "macd")) },
+          { color: "#2563eb", text: fmt(pickVal("macd")) },
           {
             color: "#d97706",
-            text: `Signal ${fmt(lastOf(series, "macd_signal"))}`,
+            text: `Signal ${fmt(pickVal("macd_signal"))}`,
           },
           {
             color:
@@ -925,33 +1016,33 @@ export default function MultiPaneChart({
       },
       {
         title: "RSI(14)",
-        values: [{ color: "#334155", text: fmt(lastOf(series, "rsi_14")) }],
+        values: [{ color: "#334155", text: fmt(pickVal("rsi_14")) }],
       },
       {
         title: "CCI(20)",
-        values: [{ color: "#334155", text: fmt(lastOf(series, "cci_20")) }],
+        values: [{ color: "#334155", text: fmt(pickVal("cci_20")) }],
       },
       {
         title: "Slow Stoch(14,3)",
         values: [
           {
             color: "#2563eb",
-            text: `%K ${fmt(lastOf(series, "slow_stoch_k"))}`,
+            text: `%K ${fmt(pickVal("slow_stoch_k"))}`,
           },
           {
             color: "#d97706",
-            text: `%D ${fmt(lastOf(series, "slow_stoch_d"))}`,
+            text: `%D ${fmt(pickVal("slow_stoch_d"))}`,
           },
         ],
       },
       {
         title: "StochRSI(14)",
         values: [
-          { color: "#334155", text: fmt(lastOf(series, "stoch_rsi_14")) },
+          { color: "#334155", text: fmt(pickVal("stoch_rsi_14")) },
         ],
       },
     ];
-  }, [series]);
+  }, [series, hoveredTime, seriesByTime]);
 
   const tfLabel =
     timeframe === "1Week" ? "W" : timeframe === "1Day" ? "D" : "1H";
@@ -969,7 +1060,17 @@ export default function MultiPaneChart({
       >
         <strong style={{ fontSize: 14 }}>{symbol}</strong>
         <span className="badge neutral">{tfLabel}</span>
-        <span className="mono">Close {legend.close}</span>
+        {legend.dateLabel != null ? (
+          <span
+            className="badge neutral mono"
+            style={{ fontVariantNumeric: "tabular-nums" }}
+          >
+            {legend.dateLabel} · O {legend.open} H {legend.high} L {legend.low}{" "}
+            C {legend.close}
+          </span>
+        ) : (
+          <span className="mono">Close {legend.close}</span>
+        )}
         <span className="mono" style={{ color: "#c026d3" }}>
           EMA21 {legend.ema21}
         </span>

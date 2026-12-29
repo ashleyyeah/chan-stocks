@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * StockCharts CandleGlance-style responsive multi-ticker grid.
- * Each card fetches Daily OHLCV (trailing 120 bars) plus the Chan summary in
+ * StockCharts CandleGlance-style responsive multi-ticker grid with a
+ * Weekly (W) / Daily (D) timeframe toggle (Weekly by default). Each card
+ * fetches OHLCV for the selected timeframe plus the Chan summary in
  * parallel, renders a compact Lightweight Charts v5 mini-chart (candles +
  * EMA21/SMA50 + active Zhongshu ZD/ZG lines) and jumps into the Deep View
  * on click.
@@ -83,11 +84,15 @@ const TREND_CLASS: Record<TrendState, string> = {
 
 // ---------- mini chart card ----------
 
+type GridTimeframe = "1Week" | "1Day";
+
 function GlanceCard({
   symbol,
+  timeframe,
   onSelectSymbol,
 }: {
   symbol: string;
+  timeframe: GridTimeframe;
   onSelectSymbol: (symbol: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -96,7 +101,7 @@ function GlanceCard({
   const [analysis, setAnalysis] = useState<TickerAnalysis | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Data fetch: Daily OHLCV + Chan summary in parallel.
+  // Data fetch: OHLCV for the selected timeframe + Chan summary in parallel.
   useEffect(() => {
     let cancelled = false;
     setBars(null);
@@ -106,7 +111,10 @@ function GlanceCard({
     const load = async () => {
       try {
         const [ohlcvRes, chanRes] = await Promise.all([
-          fetchOhlcv(symbol, { timeframe: "1Day", limit: 120 }),
+          fetchOhlcv(symbol, {
+            timeframe,
+            limit: timeframe === "1Week" ? 156 : 120,
+          }),
           fetchChanStructure(symbol),
         ]);
         if (cancelled) return;
@@ -122,7 +130,7 @@ function GlanceCard({
     return () => {
       cancelled = true;
     };
-  }, [symbol]);
+  }, [symbol, timeframe]);
 
   // Mini chart: candles + EMA21/SMA50 + Zhongshu ZD/ZG price lines.
   useEffect(() => {
@@ -207,8 +215,11 @@ function GlanceCard({
       lastValueVisible: false,
     }).setData(smaLine);
 
-    // Active daily Zhongshu boundaries.
-    const zs = analysis?.daily_chan.active_zhongshu ?? null;
+    // Active Zhongshu boundaries for the selected timeframe.
+    const zs =
+      (timeframe === "1Week"
+        ? analysis?.weekly_chan
+        : analysis?.daily_chan)?.active_zhongshu ?? null;
     if (zs) {
       for (const [price, title] of [
         [zs.zg, "ZG"],
@@ -240,13 +251,15 @@ function GlanceCard({
       chartRef.current = null;
       chart.remove();
     };
-  }, [bars, analysis]);
+  }, [bars, analysis, timeframe]);
 
   const latestClose =
     bars && bars.length > 0 ? bars[bars.length - 1]?.close ?? null : null;
   const radarBadge = analysis ? formatRadarBadge(analysis) : null;
-  const trend = analysis?.daily_chan.trend_state;
-  const zs = analysis?.daily_chan.active_zhongshu ?? null;
+  const activeChan =
+    timeframe === "1Week" ? analysis?.weekly_chan : analysis?.daily_chan;
+  const trend = activeChan?.trend_state;
+  const zs = activeChan?.active_zhongshu ?? null;
 
   return (
     <div
@@ -305,6 +318,8 @@ export default function CandleGlanceGrid({
   symbols,
   onSelectSymbol,
 }: CandleGlanceGridProps) {
+  const [gridTimeframe, setGridTimeframe] = useState<GridTimeframe>("1Week");
+
   if (symbols.length === 0) {
     return (
       <div className="card">
@@ -317,16 +332,53 @@ export default function CandleGlanceGrid({
   }
 
   return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
-        gap: 12,
-      }}
-    >
-      {symbols.map((sym) => (
-        <GlanceCard key={sym} symbol={sym} onSelectSymbol={onSelectSymbol} />
-      ))}
+    <div className="stack" style={{ gap: 12 }}>
+      {/* Compact Weekly / Daily timeframe toggle for the whole grid. */}
+      <div
+        className="row"
+        style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}
+      >
+        <span className="muted" style={{ fontSize: 12 }}>
+          Scanning {symbols.length} symbol{symbols.length === 1 ? "" : "s"}
+        </span>
+        <div className="row" style={{ gap: 4 }}>
+          <button
+            type="button"
+            aria-pressed={gridTimeframe === "1Week"}
+            className={gridTimeframe === "1Week" ? "btn primary" : "btn"}
+            style={{ padding: "3px 12px", fontSize: 12 }}
+            onClick={() => setGridTimeframe("1Week")}
+          >
+            W
+          </button>
+          <button
+            type="button"
+            aria-pressed={gridTimeframe === "1Day"}
+            className={gridTimeframe === "1Day" ? "btn primary" : "btn"}
+            style={{ padding: "3px 12px", fontSize: 12 }}
+            onClick={() => setGridTimeframe("1Day")}
+          >
+            D
+          </button>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+          gap: 12,
+        }}
+      >
+        {symbols.map((sym) => (
+          <GlanceCard
+            key={sym}
+            symbol={sym}
+            timeframe={gridTimeframe}
+            onSelectSymbol={onSelectSymbol}
+          />
+        ))}
+      </div>
     </div>
   );
 }
