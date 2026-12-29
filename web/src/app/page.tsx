@@ -49,7 +49,7 @@ export default function HomePage() {
   // ---------- view / selection state ----------
   const [viewMode, setViewMode] = useState<ViewMode>("deep");
   const [symbol, setSymbol] = useState<string | null>(null);
-  const [timeframe, setTimeframe] = useState<Timeframe>("1Day");
+  const [timeframe, setTimeframe] = useState<Timeframe>("1Week");
   const [includeLive, setIncludeLive] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
 
