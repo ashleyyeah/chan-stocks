@@ -33,7 +33,11 @@ from chan_stocks.data import (
 )
 from chan_stocks.data.base import StoredTimeframe
 from chan_stocks.data.chartlists import ChartList, ChartListStore
-from chan_stocks.indicators import compute_all_indicators, extract_indicator_snapshot
+from chan_stocks.indicators import (
+    IndicatorParams,
+    compute_all_indicators,
+    extract_indicator_snapshot,
+)
 from chan_stocks.models import AssetClass
 from chan_stocks.pipeline import analyze_ticker, run_morning_report
 
@@ -430,7 +434,44 @@ def create_app(
         limit: int = 252,
         bins: int = 24,
         before: str | None = None,
+        ema_period: int = 21,
+        sma1_period: int = 50,
+        sma2_period: int = 120,
+        sma3_period: int = 200,
+        pmo_roc: int = 35,
+        pmo_smooth: int = 20,
+        pmo_signal: int = 10,
+        macd_fast: int = 12,
+        macd_slow: int = 26,
+        macd_signal: int = 9,
+        rsi_period: int = 14,
+        cci_period: int = 20,
+        stoch_k: int = 14,
+        stoch_smooth: int = 3,
+        stoch_d: int = 3,
+        stoch_rsi_period: int = 14,
     ) -> dict:
+        def _clamp(val: int, lo: int = 2, hi: int = 500) -> int:
+            return max(lo, min(hi, int(val)))
+
+        ind_params = IndicatorParams(
+            ema_period=_clamp(ema_period),
+            sma1_period=_clamp(sma1_period),
+            sma2_period=_clamp(sma2_period),
+            sma3_period=_clamp(sma3_period),
+            pmo_roc=_clamp(pmo_roc),
+            pmo_smooth=_clamp(pmo_smooth),
+            pmo_signal=_clamp(pmo_signal, lo=1),
+            macd_fast=_clamp(macd_fast),
+            macd_slow=_clamp(macd_slow),
+            macd_signal=_clamp(macd_signal, lo=1),
+            rsi_period=_clamp(rsi_period),
+            cci_period=_clamp(cci_period),
+            stoch_k=_clamp(stoch_k),
+            stoch_smooth=_clamp(stoch_smooth, lo=1),
+            stoch_d=_clamp(stoch_d, lo=1),
+            stoch_rsi_period=_clamp(stoch_rsi_period),
+        )
         if before is not None:
             before_ts = _parse_before_param(before, timeframe)
             df = _ensure_history_before(symbol, timeframe, before_ts, limit)
@@ -438,7 +479,7 @@ def create_app(
             df, _ = _load_tf_df(symbol, timeframe, include_live=False)
         # Compute indicators on the FULL dataframe so moving averages / PMO / MACD
         # remain 100% seamless across the pagination boundary.
-        ind_df = compute_all_indicators(df)
+        ind_df = compute_all_indicators(df, params=ind_params)
         snap = extract_indicator_snapshot(
             ind_df,
             volume_profile_bins=bins,

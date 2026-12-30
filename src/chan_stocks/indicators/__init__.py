@@ -1,6 +1,7 @@
 """Deterministic technical indicators and visible-range volume profile."""
 
 from chan_stocks.indicators.technical import (
+    IndicatorParams,
     compute_all_indicators,
     compute_cci,
     compute_macd,
@@ -13,6 +14,7 @@ from chan_stocks.indicators.technical import (
 from chan_stocks.indicators.volume_profile import compute_volume_profile
 
 __all__ = [
+    "IndicatorParams",
     "compute_all_indicators",
     "compute_cci",
     "compute_macd",

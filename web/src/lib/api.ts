@@ -432,6 +432,8 @@ export function fetchIndicators(
     bins?: number;
     /** Return only indicator points strictly before this cursor. */
     before?: string | number;
+    /** Optional per-indicator custom calculation periods. */
+    indicatorParams?: Record<string, number | undefined>;
   } = {},
 ): Promise<IndicatorsResponse> {
   const params = new URLSearchParams({
@@ -440,6 +442,11 @@ export function fetchIndicators(
     bins: String(opts.bins ?? 24),
   });
   if (opts.before !== undefined) params.set("before", String(opts.before));
+  if (opts.indicatorParams) {
+    for (const [k, v] of Object.entries(opts.indicatorParams)) {
+      if (v !== undefined) params.set(k, String(v));
+    }
+  }
   return request<IndicatorsResponse>(
     `/api/indicators/${encodeURIComponent(symbol)}?${params}`,
   );

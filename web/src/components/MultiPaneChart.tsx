@@ -40,6 +40,14 @@ import type {
 } from "@/lib/api";
 import { VolumeProfilePrimitive } from "@/lib/volumeProfilePrimitive";
 import { ThresholdFillPrimitive } from "@/lib/thresholdFillPrimitive";
+import IndicatorEditPopover, {
+  type EditableIndicatorKey,
+} from "@/components/IndicatorEditPopover";
+import {
+  DEFAULT_INDICATOR_SETTINGS,
+  shadingColors,
+  type IndicatorSettings,
+} from "@/lib/indicatorSettings";
 import {
   ChanOverlayPrimitive,
   type ChanOverlayOptions,
@@ -173,6 +181,10 @@ interface MultiPaneChartProps {
   loadingMoreHistory?: boolean;
   /** Called when the user pans to the left edge and more history is available. */
   onLoadMoreHistory?: () => void;
+  /** Editable per-indicator settings (periods, thresholds, shading, MA toggles). */
+  indicatorSettings?: IndicatorSettings;
+  /** Called whenever the user edits any indicator's parameters or style. */
+  onChangeIndicatorSettings?: (next: IndicatorSettings) => void;
 }
 
 type NumericIndicatorKey = Exclude<keyof IndicatorPoint, "time">;
@@ -193,9 +205,15 @@ interface ChartRefs {
   rsiUpperLine: IPriceLine;
   rsiLowerLine: IPriceLine;
   cci: ISeriesApi<"Line">;
+  cciUpperLine: IPriceLine;
+  cciLowerLine: IPriceLine;
   stochK: ISeriesApi<"Line">;
   stochD: ISeriesApi<"Line">;
+  stochUpperLine: IPriceLine;
+  stochLowerLine: IPriceLine;
   stochRsi: ISeriesApi<"Line">;
+  stochRsiUpperLine: IPriceLine;
+  stochRsiLowerLine: IPriceLine;
   vp: VolumeProfilePrimitive;
   chanOverlay: ChanOverlayPrimitive;
   rsiFill: ThresholdFillPrimitive;
@@ -483,40 +501,6 @@ const CHAN_LEGEND_OVERLAYS: {
   },
 ];
 
-// ---------- oscillator shading conventions & RSI bands ----------
-
-/**
- * Persisted oscillator preferences: `mean_reversion` (StockCharts default —
- * red overbought / green oversold) vs `momentum` (green strong momentum /
- * red weak momentum), plus the RSI threshold band (`70/30` classic vs
- * `80/20` stricter). Stored under "chan-osc-fill" / "chan-rsi-band" and
- * read post-mount so SSR hydration never mismatches.
- */
-type FillConvention = "mean_reversion" | "momentum";
-type RsiBand = "70_30" | "80_20";
-
-const OSC_FILL_STORAGE_KEY = "chan-osc-fill";
-const RSI_BAND_STORAGE_KEY = "chan-rsi-band";
-
-const FILL_CONVENTION_COLORS: Record<
-  FillConvention,
-  { upper: string; lower: string }
-> = {
-  mean_reversion: {
-    upper: "rgba(220, 38, 38, 0.22)", // red overbought
-    lower: "rgba(22, 163, 74, 0.22)", // green oversold
-  },
-  momentum: {
-    upper: "rgba(22, 163, 74, 0.22)", // green strong momentum
-    lower: "rgba(220, 38, 38, 0.22)", // red weak momentum
-  },
-};
-
-const RSI_BAND_VALUES: Record<RsiBand, { upper: number; lower: number }> = {
-  "70_30": { upper: 70, lower: 30 },
-  "80_20": { upper: 80, lower: 20 },
-};
-
 export default function MultiPaneChart({
   symbol,
   timeframe,
@@ -529,6 +513,8 @@ export default function MultiPaneChart({
   hasMoreHistory = false,
   loadingMoreHistory = false,
   onLoadMoreHistory,
+  indicatorSettings = DEFAULT_INDICATOR_SETTINGS,
+  onChangeIndicatorSettings,
 }: MultiPaneChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const refsRef = useRef<ChartRefs | null>(null);
@@ -754,14 +740,14 @@ export default function MultiPaneChart({
       { color: pal.oscillator, lineWidth: 1, ...MA_LINE_OPTS },
       4,
     );
-    cci.createPriceLine({
+    const cciUpperLine = cci.createPriceLine({
       price: 100,
       color: "#94a3b8",
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       title: "+100",
     });
-    cci.createPriceLine({
+    const cciLowerLine = cci.createPriceLine({
       price: -100,
       color: "#94a3b8",
       lineWidth: 1,
@@ -780,14 +766,14 @@ export default function MultiPaneChart({
       { color: ind.stochD, lineWidth: 1, ...MA_LINE_OPTS },
       5,
     );
-    stochK.createPriceLine({
+    const stochUpperLine = stochK.createPriceLine({
       price: 80,
       color: "#94a3b8",
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       title: "80",
     });
-    stochK.createPriceLine({
+    const stochLowerLine = stochK.createPriceLine({
       price: 20,
       color: "#94a3b8",
       lineWidth: 1,
@@ -801,14 +787,14 @@ export default function MultiPaneChart({
       { color: pal.oscillator, lineWidth: 1, ...MA_LINE_OPTS },
       6,
     );
-    stochRsi.createPriceLine({
+    const stochRsiUpperLine = stochRsi.createPriceLine({
       price: 0.8,
       color: "#94a3b8",
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       title: "0.8",
     });
-    stochRsi.createPriceLine({
+    const stochRsiLowerLine = stochRsi.createPriceLine({
       price: 0.2,
       color: "#94a3b8",
       lineWidth: 1,
@@ -885,9 +871,15 @@ export default function MultiPaneChart({
       rsiUpperLine,
       rsiLowerLine,
       cci,
+      cciUpperLine,
+      cciLowerLine,
       stochK,
       stochD,
+      stochUpperLine,
+      stochLowerLine,
       stochRsi,
+      stochRsiUpperLine,
+      stochRsiLowerLine,
       vp,
       chanOverlay,
       rsiFill,
@@ -1091,82 +1083,85 @@ export default function MultiPaneChart({
     refsRef.current?.chanOverlay.setOptions(chanToggles);
   }, [chanToggles]);
 
-  // ---------- oscillator shading & RSI band preferences ----------
-  const [showOscSettings, setShowOscSettings] = useState(false);
-  const [fillConvention, setFillConvention] =
-    useState<FillConvention>("mean_reversion");
-  const [rsiBand, setRsiBand] = useState<RsiBand>("70_30");
+  // ---------- per-indicator visual settings (MA visibility, thresholds, shading) ----------
+  const [editingIndicator, setEditingIndicator] =
+    useState<EditableIndicatorKey | null>(null);
 
-  // Hydrate the persisted preferences after mount so SSR/hydration never
-  // mismatches: defaults render first, then localStorage corrects them.
-  useEffect(() => {
-    try {
-      const storedFill = window.localStorage.getItem(OSC_FILL_STORAGE_KEY);
-      if (storedFill === "mean_reversion" || storedFill === "momentum") {
-        setFillConvention(storedFill);
-      }
-      const storedBand = window.localStorage.getItem(RSI_BAND_STORAGE_KEY);
-      if (storedBand === "70_30" || storedBand === "80_20") {
-        setRsiBand(storedBand);
-      }
-    } catch {
-      // localStorage unavailable (private mode): keep the defaults.
-    }
-  }, []);
-
-  // Toggle handlers persist immediately (client-side only, post-mount).
-  const applyFillConvention = useCallback((next: FillConvention) => {
-    setFillConvention(next);
-    try {
-      window.localStorage.setItem(OSC_FILL_STORAGE_KEY, next);
-    } catch {
-      // ignore quota / private-mode errors
-    }
-  }, []);
-
-  const applyRsiBand = useCallback((next: RsiBand) => {
-    setRsiBand(next);
-    try {
-      window.localStorage.setItem(RSI_BAND_STORAGE_KEY, next);
-    } catch {
-      // ignore quota / private-mode errors
-    }
-  }, []);
-
-  // Push the active convention/band into the threshold fills and the RSI
-  // reference price lines whenever either preference changes.
   useEffect(() => {
     const refs = refsRef.current;
     if (!refs) return;
-    const colors = FILL_CONVENTION_COLORS[fillConvention];
-    const band = RSI_BAND_VALUES[rsiBand];
+    const s = indicatorSettings;
+
+    // Pane 0 moving average line visibility
+    refs.ema21.applyOptions({ visible: s.ma.showEma });
+    refs.sma50.applyOptions({ visible: s.ma.showSma1 });
+    refs.sma120.applyOptions({ visible: s.ma.showSma2 });
+    refs.sma200.applyOptions({ visible: s.ma.showSma3 });
+
+    // RSI
+    const rsiColors = shadingColors(s.rsi.shading);
     refs.rsiFill.setOptions({
-      upper: band.upper,
-      lower: band.lower,
-      upperColor: colors.upper,
-      lowerColor: colors.lower,
-    });
-    refs.cciFill.setOptions({
-      upperColor: colors.upper,
-      lowerColor: colors.lower,
-    });
-    refs.stochFill.setOptions({
-      upperColor: colors.upper,
-      lowerColor: colors.lower,
-    });
-    refs.stochRsiFill.setOptions({
-      upperColor: colors.upper,
-      lowerColor: colors.lower,
+      upper: s.rsi.upper,
+      lower: s.rsi.lower,
+      ...rsiColors,
     });
     refs.rsiUpperLine.applyOptions({
-      price: band.upper,
-      title: String(band.upper),
+      price: s.rsi.upper,
+      title: String(s.rsi.upper),
     });
     refs.rsiLowerLine.applyOptions({
-      price: band.lower,
-      title: String(band.lower),
+      price: s.rsi.lower,
+      title: String(s.rsi.lower),
     });
-  }, [fillConvention, rsiBand]);
+
+    // CCI
+    const cciColors = shadingColors(s.cci.shading);
+    refs.cciFill.setOptions({
+      upper: s.cci.upper,
+      lower: s.cci.lower,
+      ...cciColors,
+    });
+    refs.cciUpperLine.applyOptions({
+      price: s.cci.upper,
+      title: s.cci.upper > 0 ? `+${s.cci.upper}` : String(s.cci.upper),
+    });
+    refs.cciLowerLine.applyOptions({
+      price: s.cci.lower,
+      title: String(s.cci.lower),
+    });
+
+    // Slow Stochastic
+    const stochColors = shadingColors(s.stoch.shading);
+    refs.stochFill.setOptions({
+      upper: s.stoch.upper,
+      lower: s.stoch.lower,
+      ...stochColors,
+    });
+    refs.stochUpperLine.applyOptions({
+      price: s.stoch.upper,
+      title: String(s.stoch.upper),
+    });
+    refs.stochLowerLine.applyOptions({
+      price: s.stoch.lower,
+      title: String(s.stoch.lower),
+    });
+
+    // StochRSI
+    const stochRsiColors = shadingColors(s.stochRsi.shading);
+    refs.stochRsiFill.setOptions({
+      upper: s.stochRsi.upper,
+      lower: s.stochRsi.lower,
+      ...stochRsiColors,
+    });
+    refs.stochRsiUpperLine.applyOptions({
+      price: s.stochRsi.upper,
+      title: String(s.stochRsi.upper),
+    });
+    refs.stochRsiLowerLine.applyOptions({
+      price: s.stochRsi.lower,
+      title: String(s.stochRsi.lower),
+    });
+  }, [indicatorSettings]);
 
   // ---------- indicator line data ----------
   useEffect(() => {
@@ -1362,9 +1357,11 @@ export default function MultiPaneChart({
     const pal = chartPalette(isDark);
     const indLabels = indicatorColors(isDark);
     const macdHistNum = pickVal("macd_hist");
+    const s = indicatorSettings;
     return [
       {
-        title: "PMO(35,20,10)",
+        key: "pmo" as EditableIndicatorKey,
+        title: `PMO(${s.pmo.roc},${s.pmo.smooth},${s.pmo.signal})`,
         values: [
           { color: pal.pmo, text: fmt(pickVal("pmo")) },
           {
@@ -1374,7 +1371,8 @@ export default function MultiPaneChart({
         ],
       },
       {
-        title: "MACD(12,26,9)",
+        key: "macd" as EditableIndicatorKey,
+        title: `MACD(${s.macd.fast},${s.macd.slow},${s.macd.signal})`,
         values: [
           { color: indLabels.macd, text: fmt(pickVal("macd")) },
           {
@@ -1391,15 +1389,18 @@ export default function MultiPaneChart({
         ],
       },
       {
-        title: "RSI(14)",
+        key: "rsi" as EditableIndicatorKey,
+        title: `RSI(${s.rsi.period})`,
         values: [{ color: pal.oscillator, text: fmt(pickVal("rsi_14")) }],
       },
       {
-        title: "CCI(20)",
+        key: "cci" as EditableIndicatorKey,
+        title: `CCI(${s.cci.period})`,
         values: [{ color: pal.oscillator, text: fmt(pickVal("cci_20")) }],
       },
       {
-        title: "Slow Stoch(14,3)",
+        key: "stoch" as EditableIndicatorKey,
+        title: `Slow Stoch(${s.stoch.k},${s.stoch.smooth},${s.stoch.d})`,
         values: [
           {
             color: indLabels.stochK,
@@ -1412,13 +1413,14 @@ export default function MultiPaneChart({
         ],
       },
       {
-        title: "StochRSI(14)",
+        key: "stochRsi" as EditableIndicatorKey,
+        title: `StochRSI(${s.stochRsi.period})`,
         values: [
           { color: pal.oscillator, text: fmt(pickVal("stoch_rsi_14")) },
         ],
       },
     ];
-  }, [series, hoveredTime, seriesByTime, isDark]);
+  }, [series, hoveredTime, seriesByTime, isDark, indicatorSettings]);
 
   const ind = indicatorColors(isDark);
 
@@ -1480,23 +1482,15 @@ export default function MultiPaneChart({
             >
               Legend
             </button>
-            <button
-              type="button"
-              aria-pressed={showOscSettings}
-              onClick={() => setShowOscSettings((v) => !v)}
-              style={toggleStyle(showOscSettings)}
-            >
-              Oscillators
-            </button>
           </div>
         </div>
 
-        {/* Row 2: Fixed-format tabular OHLC + MA readout (no length jumps on hover) */}
+        {/* Row 2: Fixed-format tabular OHLC + clickable MA readout */}
         <div
           className="row mono"
           style={{
             fontSize: 11.5,
-            gap: "4px 12px",
+            gap: "4px 10px",
             flexWrap: "wrap",
             alignItems: "center",
             minHeight: 22,
@@ -1513,100 +1507,81 @@ export default function MultiPaneChart({
             {legend.dateLabel} · O {legend.open} H {legend.high} L {legend.low}{" "}
             C {legend.close}
           </span>
-          <span style={{ color: ind.ema21 }}>EMA21 {legend.ema21}</span>
-          <span style={{ color: ind.sma50 }}>SMA50 {legend.sma50}</span>
-          <span style={{ color: ind.sma120 }}>SMA120 {legend.sma120}</span>
-          <span style={{ color: ind.sma200 }}>SMA200 {legend.sma200}</span>
+          {(
+            [
+              {
+                label: `EMA${indicatorSettings.ma.emaPeriod}`,
+                val: legend.ema21,
+                color: ind.ema21,
+                visible: indicatorSettings.ma.showEma,
+              },
+              {
+                label: `SMA${indicatorSettings.ma.sma1Period}`,
+                val: legend.sma50,
+                color: ind.sma50,
+                visible: indicatorSettings.ma.showSma1,
+              },
+              {
+                label: `SMA${indicatorSettings.ma.sma2Period}`,
+                val: legend.sma120,
+                color: ind.sma120,
+                visible: indicatorSettings.ma.showSma2,
+              },
+              {
+                label: `SMA${indicatorSettings.ma.sma3Period}`,
+                val: legend.sma200,
+                color: ind.sma200,
+                visible: indicatorSettings.ma.showSma3,
+              },
+            ] as const
+          ).map((maItem) => (
+            <button
+              key={maItem.label}
+              type="button"
+              onClick={() =>
+                onChangeIndicatorSettings &&
+                setEditingIndicator((cur) => (cur === "ma" ? null : "ma"))
+              }
+              title={
+                onChangeIndicatorSettings
+                  ? "Click to edit Moving Averages"
+                  : undefined
+              }
+              style={{
+                background: "transparent",
+                border: "none",
+                padding: "1px 3px",
+                borderRadius: 4,
+                fontFamily: "inherit",
+                fontSize: "inherit",
+                fontVariantNumeric: "tabular-nums",
+                color: maItem.color,
+                opacity: maItem.visible ? 1 : 0.4,
+                textDecoration: maItem.visible ? "none" : "line-through",
+                cursor: onChangeIndicatorSettings ? "pointer" : "default",
+              }}
+            >
+              {maItem.label} {maItem.val}
+            </button>
+          ))}
         </div>
       </div>
-      {/* Oscillator shading / RSI band settings strip (compact Apple-style) */}
-      {showOscSettings && (
-        <div
-          style={{
-            background: "var(--bg-sub)",
-            borderWidth: 1,
-            borderStyle: "solid",
-            borderColor: "var(--line)",
-            borderRadius: 10,
-            padding: "8px 12px",
-            marginBottom: 8,
-            display: "flex",
-            alignItems: "center",
-            gap: "8px 20px",
-            flexWrap: "wrap",
-          }}
-        >
-          <div
-            className="row"
-            style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}
-          >
-            <span
-              style={{
-                fontSize: 11.5,
-                fontWeight: 500,
-                color: "var(--fg-2)",
-                whiteSpace: "nowrap",
-              }}
-            >
-              Shading:
-            </span>
-            <div className="seg-control">
-              <button
-                type="button"
-                className={
-                  fillConvention === "mean_reversion"
-                    ? "seg-btn active"
-                    : "seg-btn"
-                }
-                onClick={() => applyFillConvention("mean_reversion")}
-              >
-                Overbought/Oversold
-              </button>
-              <button
-                type="button"
-                className={
-                  fillConvention === "momentum" ? "seg-btn active" : "seg-btn"
-                }
-                onClick={() => applyFillConvention("momentum")}
-              >
-                Momentum
-              </button>
-            </div>
-          </div>
-          <div
-            className="row"
-            style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}
-          >
-            <span
-              style={{
-                fontSize: 11.5,
-                fontWeight: 500,
-                color: "var(--fg-2)",
-                whiteSpace: "nowrap",
-              }}
-            >
-              RSI Bands:
-            </span>
-            <div className="seg-control">
-              <button
-                type="button"
-                className={rsiBand === "70_30" ? "seg-btn active" : "seg-btn"}
-                onClick={() => applyRsiBand("70_30")}
-              >
-                70 / 30
-              </button>
-              <button
-                type="button"
-                className={rsiBand === "80_20" ? "seg-btn active" : "seg-btn"}
-                onClick={() => applyRsiBand("80_20")}
-              >
-                80 / 20
-              </button>
-            </div>
-          </div>
-        </div>
+      {editingIndicator === "ma" && onChangeIndicatorSettings && (
+        <IndicatorEditPopover
+          target="ma"
+          settings={indicatorSettings}
+          onChange={onChangeIndicatorSettings}
+          onClose={() => setEditingIndicator(null)}
+        />
       )}
-      <div style={{ position: "relative" }}>
+      <div
+        style={{ position: "relative" }}
+        onClick={() => {
+          if (editingIndicator && editingIndicator !== "ma") {
+            setEditingIndicator(null);
+          }
+        }}
+      >
         <div
           ref={containerRef}
           style={{
@@ -1617,19 +1592,82 @@ export default function MultiPaneChart({
             overflow: "hidden",
           }}
         />
-        {paneLabels.map((pane, i) => (
-          <div
-            key={pane.title}
-            style={{ ...PANE_OVERLAY_STYLE, top: (paneTops[i] ?? 0) + 3 }}
-          >
-            <strong>{pane.title}</strong>
-            {pane.values.map((v, j) => (
-              <span key={j} className="mono" style={{ color: v.color }}>
-                {v.text}
-              </span>
-            ))}
-          </div>
-        ))}
+        {paneLabels.map((pane, i) => {
+          const isEditingThis = editingIndicator === pane.key;
+          const paneTop = (paneTops[i] ?? 0) + 3;
+          return (
+            <div
+              key={pane.key}
+              style={{ ...PANE_OVERLAY_STYLE, top: paneTop }}
+            >
+              {onChangeIndicatorSettings ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingIndicator((cur) =>
+                      cur === pane.key ? null : pane.key,
+                    );
+                  }}
+                  title={`Edit ${pane.title}`}
+                  style={{
+                    pointerEvents: "auto",
+                    background: isEditingThis
+                      ? "var(--accent-soft)"
+                      : "transparent",
+                    borderWidth: 1,
+                    borderStyle: "solid",
+                    borderColor: isEditingThis
+                      ? "var(--accent)"
+                      : "transparent",
+                    borderRadius: 4,
+                    padding: "0 4px",
+                    margin: "-1px 0 -1px -4px",
+                    fontFamily: "inherit",
+                    fontSize: "inherit",
+                    fontWeight: 700,
+                    color: isEditingThis ? "var(--accent)" : "inherit",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <span>{pane.title}</span>
+                  <span style={{ opacity: 0.55, fontSize: 10 }}>⚙</span>
+                </button>
+              ) : (
+                <strong>{pane.title}</strong>
+              )}
+              {pane.values.map((v, j) => (
+                <span key={j} className="mono" style={{ color: v.color }}>
+                  {v.text}
+                </span>
+              ))}
+            </div>
+          );
+        })}
+        {editingIndicator &&
+          editingIndicator !== "ma" &&
+          onChangeIndicatorSettings && (() => {
+            const paneIdx = paneLabels.findIndex(
+              (p) => p.key === editingIndicator,
+            );
+            const anchorTop = (paneTops[paneIdx] ?? 0) + 24;
+            const clampedTop = Math.max(
+              8,
+              Math.min(anchorTop, Math.max(8, effectiveHeight - 230)),
+            );
+            return (
+              <IndicatorEditPopover
+                target={editingIndicator}
+                settings={indicatorSettings}
+                onChange={onChangeIndicatorSettings}
+                onClose={() => setEditingIndicator(null)}
+                top={clampedTop}
+              />
+            );
+          })()}
       </div>
       {showLegend && (
         <div

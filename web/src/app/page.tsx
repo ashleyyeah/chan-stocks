@@ -12,6 +12,14 @@ import CandleGlanceGrid from "@/components/CandleGlanceGrid";
 import MultiPaneChart from "@/components/MultiPaneChart";
 import WatchlistEditor from "@/components/WatchlistEditor";
 import {
+  DEFAULT_INDICATOR_SETTINGS,
+  indicatorPeriodKey,
+  loadIndicatorSettings,
+  saveIndicatorSettings,
+  toIndicatorQueryParams,
+  type IndicatorSettings,
+} from "@/lib/indicatorSettings";
+import {
   deleteChartList,
   fetchChanStructure,
   fetchChartLists,
@@ -69,6 +77,33 @@ export default function HomePage() {
   // Incremented whenever the symbol/timeframe/refresh changes so in-flight
   // older-history responses from a stale selection are discarded.
   const loadGenRef = useRef(0);
+
+  // ---------- editable per-indicator settings ----------
+  const [indicatorSettings, setIndicatorSettings] = useState<IndicatorSettings>(
+    DEFAULT_INDICATOR_SETTINGS,
+  );
+  const indicatorSettingsRef = useRef<IndicatorSettings>(
+    DEFAULT_INDICATOR_SETTINGS,
+  );
+  const [indHydrated, setIndHydrated] = useState(false);
+
+  useEffect(() => {
+    const loaded = loadIndicatorSettings();
+    indicatorSettingsRef.current = loaded;
+    setIndicatorSettings(loaded);
+    setIndHydrated(true);
+  }, []);
+
+  const onChangeIndicatorSettings = useCallback((next: IndicatorSettings) => {
+    indicatorSettingsRef.current = next;
+    setIndicatorSettings(next);
+    saveIndicatorSettings(next);
+  }, []);
+
+  const periodKey = useMemo(
+    () => indicatorPeriodKey(indicatorSettings),
+    [indicatorSettings],
+  );
 
   // ---------- chartlist editor ----------
   const [editorOpen, setEditorOpen] = useState(false);
@@ -147,12 +182,20 @@ export default function HomePage() {
 
     const load = async () => {
       try {
+        const fetchedKey = indicatorPeriodKey(indicatorSettingsRef.current);
         const [ohlcv, indicators, analysis] = await Promise.all([
           fetchOhlcv(symbol, { timeframe, limit: 400, includeLive }),
-          fetchIndicators(symbol, { timeframe, limit: 400 }),
+          fetchIndicators(symbol, {
+            timeframe,
+            limit: 400,
+            indicatorParams: toIndicatorQueryParams(
+              indicatorSettingsRef.current,
+            ) as Record<string, number | undefined>,
+          }),
           fetchChanStructure(symbol, { includeLive }),
         ]);
         if (cancelled) return;
+        loadedPeriodKeyRef.current = fetchedKey;
         setDeepData({ ohlcv, indicators, analysis });
         setHasMoreHistory(Boolean(ohlcv.has_more));
         setLoadingMoreHistory(false);
@@ -171,6 +214,36 @@ export default function HomePage() {
     };
   }, [symbol, timeframe, includeLive, refreshNonce, viewMode]);
 
+  // Recompute only indicator series when the user edits an indicator period
+  // (visual-only edits like thresholds/shading/MA toggles skip this effect).
+  const loadedPeriodKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!indHydrated || viewMode !== "deep" || !symbol || !deepData) return;
+    if (loadedPeriodKeyRef.current === periodKey) return;
+    loadedPeriodKeyRef.current = periodKey;
+
+    let cancelled = false;
+    const barCount = Math.max(400, deepData.ohlcv.bars.length);
+    fetchIndicators(symbol, {
+      timeframe,
+      limit: barCount,
+      indicatorParams: toIndicatorQueryParams(
+        indicatorSettingsRef.current,
+      ) as Record<string, number | undefined>,
+    })
+      .then((indicators) => {
+        if (cancelled) return;
+        setDeepData((prev) => (prev ? { ...prev, indicators } : prev));
+      })
+      .catch((err) => {
+        console.warn("Failed to recompute indicators:", err);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodKey, indHydrated, deepData !== null]);
+
   // ---------- infinite pan-left history loading ----------
   const loadMoreHistory = useCallback(async () => {
     if (!symbol || !deepData || loadingMoreRef.current || !hasMoreHistory) return;
@@ -183,7 +256,14 @@ export default function HomePage() {
     try {
       const [olderOhlcv, olderInd] = await Promise.all([
         fetchOhlcv(symbol, { timeframe, limit: 400, before: oldestTime }),
-        fetchIndicators(symbol, { timeframe, limit: 400, before: oldestTime }),
+        fetchIndicators(symbol, {
+          timeframe,
+          limit: 400,
+          before: oldestTime,
+          indicatorParams: toIndicatorQueryParams(
+            indicatorSettingsRef.current,
+          ) as Record<string, number | undefined>,
+        }),
       ]);
       if (gen !== loadGenRef.current) return; // stale selection; discard
       if (olderOhlcv.bars.length === 0) {
@@ -454,6 +534,8 @@ export default function HomePage() {
                 hasMoreHistory={hasMoreHistory}
                 loadingMoreHistory={loadingMoreHistory}
                 onLoadMoreHistory={loadMoreHistory}
+                indicatorSettings={indicatorSettings}
+                onChangeIndicatorSettings={onChangeIndicatorSettings}
               />
             ) : deepError ? (
               <div>

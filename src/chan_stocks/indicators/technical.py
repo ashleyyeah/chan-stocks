@@ -2,11 +2,35 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
 from chan_stocks.indicators.volume_profile import compute_volume_profile
 from chan_stocks.models import IndicatorSnapshot
+
+
+@dataclass(frozen=True)
+class IndicatorParams:
+    """Configurable periods for the deterministic indicator stack (StockCharts defaults)."""
+
+    ema_period: int = 21
+    sma1_period: int = 50
+    sma2_period: int = 120
+    sma3_period: int = 200
+    pmo_roc: int = 35
+    pmo_smooth: int = 20
+    pmo_signal: int = 10
+    macd_fast: int = 12
+    macd_slow: int = 26
+    macd_signal: int = 9
+    rsi_period: int = 14
+    cci_period: int = 20
+    stoch_k: int = 14
+    stoch_smooth: int = 3
+    stoch_d: int = 3
+    stoch_rsi_period: int = 14
 
 
 def _custom_smoothing(series: pd.Series, period: int, multiplier: float) -> pd.Series:
@@ -148,26 +172,48 @@ def compute_stoch_rsi(rsi: pd.Series, period: int = 14) -> pd.Series:
     return (rsi - min_rsi) / denom
 
 
-def compute_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """Compute the full deterministic StockCharts indicator stack on an OHLCV DataFrame."""
+def compute_all_indicators(
+    df: pd.DataFrame,
+    params: IndicatorParams | None = None,
+) -> pd.DataFrame:
+    """Compute the full deterministic StockCharts indicator stack on an OHLCV DataFrame.
+
+    Output columns always keep their canonical names (`ema_21`, `sma_50`, ...,
+    `rsi_14`, `cci_20`, `stoch_rsi_14`) for downstream compatibility even when
+    custom periods are supplied via `params`.
+    """
+    p = params or IndicatorParams()
     out = df.copy()
     close = out["close"]
     high = out["high"]
     low = out["low"]
 
     # Overlays
-    out["ema_21"] = close.ewm(span=21, adjust=False, min_periods=21).mean()
-    out["sma_50"] = close.rolling(window=50, min_periods=50).mean()
-    out["sma_120"] = close.rolling(window=120, min_periods=120).mean()
-    out["sma_200"] = close.rolling(window=200, min_periods=200).mean()
+    out["ema_21"] = close.ewm(
+        span=p.ema_period, adjust=False, min_periods=p.ema_period
+    ).mean()
+    out["sma_50"] = close.rolling(
+        window=p.sma1_period, min_periods=p.sma1_period
+    ).mean()
+    out["sma_120"] = close.rolling(
+        window=p.sma2_period, min_periods=p.sma2_period
+    ).mean()
+    out["sma_200"] = close.rolling(
+        window=p.sma3_period, min_periods=p.sma3_period
+    ).mean()
 
     # Lower panels
-    pmo_df = compute_pmo(close, 35, 20, 10)
-    macd_df = compute_macd(close, 12, 26, 9)
-    rsi = compute_rsi(close, 14)
-    cci = compute_cci(high, low, close, 20)
-    stoch_df = compute_slow_stochastic(high, low, close, 14, 3, 3)
-    stoch_rsi = compute_stoch_rsi(rsi, 14)
+    pmo_df = compute_pmo(close, p.pmo_roc, p.pmo_smooth, p.pmo_signal)
+    macd_df = compute_macd(close, p.macd_fast, p.macd_slow, p.macd_signal)
+    rsi = compute_rsi(close, p.rsi_period)
+    cci = compute_cci(high, low, close, p.cci_period)
+    stoch_df = compute_slow_stochastic(
+        high, low, close, p.stoch_k, p.stoch_smooth, p.stoch_d
+    )
+    stoch_rsi_base = (
+        rsi if p.stoch_rsi_period == p.rsi_period else compute_rsi(close, p.stoch_rsi_period)
+    )
+    stoch_rsi = compute_stoch_rsi(stoch_rsi_base, p.stoch_rsi_period)
 
     out["pmo"] = pmo_df["pmo"]
     out["pmo_signal"] = pmo_df["pmo_signal"]

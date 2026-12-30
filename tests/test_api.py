@@ -638,3 +638,31 @@ def test_symbols_search_fallback_when_online_errors(tmp_path: Path) -> None:
     assert resp_custom.status_code == 200
     custom = [item for item in resp_custom.json()["symbols"] if item["category"] == "Custom"]
     assert any(item["symbol"] == "ZZZZ" for item in custom)
+
+
+def test_indicators_endpoint_accepts_custom_periods(client: TestClient) -> None:
+    """Custom period query params recompute indicators cleanly without breaking canonical keys."""
+    default_resp = client.get("/api/indicators/SPY", params={"timeframe": "1Day", "limit": 60})
+    assert default_resp.status_code == 200
+    custom_resp = client.get(
+        "/api/indicators/SPY",
+        params={
+            "timeframe": "1Day",
+            "limit": 60,
+            "ema_period": 9,
+            "rsi_period": 7,
+            "macd_fast": 8,
+            "macd_slow": 17,
+            "macd_signal": 5,
+            "cci_period": 14,
+            "stoch_k": 9,
+            "stoch_rsi_period": 10,
+        },
+    )
+    assert custom_resp.status_code == 200
+    d_last = default_resp.json()["series"][-1]
+    c_last = custom_resp.json()["series"][-1]
+    assert d_last["time"] == c_last["time"]
+    assert c_last["ema_21"] != d_last["ema_21"]
+    assert c_last["rsi_14"] != d_last["rsi_14"]
+    assert c_last["macd"] != d_last["macd"]
