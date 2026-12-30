@@ -355,7 +355,13 @@ export function computePortfolioPlan(
   const confirmedWeeklyDowntrend =
     regime === "weekly_downtrend" || weeklySell3Confirmed;
 
-  const targetEquityPct = targetEquityPctForCoreFloor(state.coreFloorPct, regime);
+  const effectiveCoreFloor =
+    typeof state.coreFloorPct === "number" && Number.isFinite(state.coreFloorPct)
+      ? state.coreFloorPct
+      : state.strategyMode === "strategy_b"
+        ? 10
+        : 70;
+  const targetEquityPct = targetEquityPctForCoreFloor(effectiveCoreFloor, regime);
 
   // ----- account weights & internal mixes (all normalized, never crash) -----
   const slices: Record<AccountKey, AccountSlice> = {

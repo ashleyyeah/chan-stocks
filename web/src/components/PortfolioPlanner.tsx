@@ -465,76 +465,78 @@ export default function PortfolioPlanner() {
         <div className="card-title">Plan Inputs</div>
         <div className="stack" style={{ gap: 12 }}>
           {/* Continuous Risk Posture / Core Equity Floor slider */}
-          <div className="stack" style={{ gap: 8 }}>
-            <div
-              className="row"
-              style={{ gap: 10, justifyContent: "space-between", flexWrap: "wrap" }}
-            >
-              <span className="muted" style={{ fontSize: 12.5 }}>
-                Core Equity Floor{" "}
-                <span style={{ opacity: 0.8 }}>
-                  (minimum equity kept even in a confirmed Weekly Downtrend)
-                </span>
-              </span>
-              {(() => {
-                const rt = regimeTargetsForCoreFloor(state.coreFloorPct);
-                return (
+          {(() => {
+            const coreFloorPct =
+              state.coreFloorPct ?? (state.strategyMode === "strategy_b" ? 10 : 70);
+            const rt = regimeTargetsForCoreFloor(coreFloorPct);
+            return (
+              <div className="stack" style={{ gap: 8 }}>
+                <div
+                  className="row"
+                  style={{ gap: 10, justifyContent: "space-between", flexWrap: "wrap" }}
+                >
+                  <span className="muted" style={{ fontSize: 12.5 }}>
+                    Core Equity Floor{" "}
+                    <span style={{ opacity: 0.8 }}>
+                      (minimum equity kept even in a confirmed Weekly Downtrend)
+                    </span>
+                  </span>
                   <span className="badge neutral mono" style={{ fontSize: 11.5 }}>
                     {rt.postureLabel} · Up {rt.uptrend}% / Chop {rt.chop}% / Down{" "}
                     {rt.downtrend}%
                   </span>
-                );
-              })()}
-            </div>
-            <div className="row" style={{ gap: 12, alignItems: "center" }}>
-              <span className="muted mono" style={{ fontSize: 11.5 }}>
-                0%
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={state.coreFloorPct}
-                aria-label="Core Equity Floor percentage"
-                onChange={(e) => {
-                  const floor = Number(e.target.value);
-                  patchState({
-                    coreFloorPct: floor,
-                    strategyMode: floor >= 50 ? "strategy_a" : "strategy_b",
-                  });
-                }}
-                style={{ flex: 1, accentColor: "var(--accent)", cursor: "pointer" }}
-              />
-              <span
-                className="mono"
-                style={{ fontSize: 13, fontWeight: 700, minWidth: 42, textAlign: "right" }}
-              >
-                {state.coreFloorPct}%
-              </span>
-            </div>
-            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-              {CORE_FLOOR_PRESETS.map((preset) => (
-                <button
-                  key={preset.floor}
-                  type="button"
-                  className={
-                    state.coreFloorPct === preset.floor ? "btn primary" : "btn"
-                  }
-                  style={{ padding: "3px 10px", fontSize: 11.5 }}
-                  onClick={() =>
-                    patchState({
-                      coreFloorPct: preset.floor,
-                      strategyMode:
-                        preset.floor >= 50 ? "strategy_a" : "strategy_b",
-                    })
-                  }
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-          </div>
+                </div>
+                <div className="row" style={{ gap: 12, alignItems: "center" }}>
+                  <span className="muted mono" style={{ fontSize: 11.5 }}>
+                    0%
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={coreFloorPct}
+                    aria-label="Core Equity Floor percentage"
+                    onChange={(e) => {
+                      const floor = Number(e.target.value);
+                      patchState({
+                        coreFloorPct: floor,
+                        strategyMode: floor >= 50 ? "strategy_a" : "strategy_b",
+                      });
+                    }}
+                    style={{ flex: 1, accentColor: "var(--accent)", cursor: "pointer" }}
+                  />
+                  <span
+                    className="mono"
+                    style={{ fontSize: 13, fontWeight: 700, minWidth: 42, textAlign: "right" }}
+                  >
+                    {coreFloorPct}%
+                  </span>
+                </div>
+                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  {CORE_FLOOR_PRESETS.map((preset) => (
+                    <button
+                      key={preset.floor}
+                      type="button"
+                      className={
+                        coreFloorPct === preset.floor ? "btn primary" : "btn"
+                      }
+                      style={{ padding: "3px 10px", fontSize: 11.5 }}
+                      onClick={() =>
+                        patchState({
+                          coreFloorPct: preset.floor,
+                          strategyMode:
+                            preset.floor >= 50 ? "strategy_a" : "strategy_b",
+                        })
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="row" style={{ gap: 10 }}>
             <span className="muted" style={{ fontSize: 12.5, minWidth: 170 }}>
