@@ -156,6 +156,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Print the full BacktestReport as JSON.",
     )
 
+    # --- send-scheduled-reports: per-user scheduled email job ---
+    sched_parser = subparsers.add_parser(
+        "send-scheduled-reports",
+        help="Generate and email Morning Reports for every enabled user subscription.",
+    )
+    sched_parser.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="Skip SQLite data sync; analyze cached bars only.",
+    )
+    sched_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        dest="dry_run",
+        help="Generate and save reports but do not send any emails.",
+    )
+
     # --- create-invite: admin registration invite code ---
     invite_parser = subparsers.add_parser(
         "create-invite",
@@ -391,6 +408,124 @@ def _cmd_analyze(args: argparse.Namespace, config_path: str | None) -> int:
     return 0
 
 
+def _cmd_send_scheduled_reports(args: argparse.Namespace, config_path: str | None) -> int:
+    """Generate + email Morning Reports for all enabled per-user subscriptions.
+
+    Each subscription is rendered with its owner's saved settings and ChartList,
+    persisted to the tenant report store, and emailed to ``sub.recipient_email``
+    with a 1-click unsubscribe link appended to the body.
+    """
+    from chan_stocks.api.server import _apply_settings_to_config
+    from chan_stocks.config import WatchlistItem
+    from chan_stocks.db.engine import create_db_engine, create_session_factory, init_db
+    from chan_stocks.db.repository import AppRepository
+    from chan_stocks.reporting import send_email_report
+
+    config = load_app_config(config_path)
+    env = load_env_settings()
+
+    engine = create_db_engine(env.database_url)
+    init_db(engine)
+    repo = AppRepository(create_session_factory(engine))
+
+    subscriptions = repo.list_active_subscriptions()
+    if not subscriptions:
+        print("No active email subscriptions; nothing to send.")
+        return 0
+
+    sent = 0
+    for sub in subscriptions:
+        user = repo.get_user_by_id(sub.user_id)
+        if user is None or not user.is_active:
+            print(f"Skipping subscription {sub.id}: user missing or inactive.", file=sys.stderr)
+            continue
+
+        # Per-tenant analysis config: the owner's saved Chan/portfolio settings...
+        report_config = _apply_settings_to_config(config, repo, sub.user_id)
+        # ...and their ChartList symbols (asset classes preserved when known).
+        chartlist = next(
+            (c for c in repo.list_chartlists(sub.user_id) if c.name == sub.chartlist_name),
+            None,
+        )
+        if chartlist is not None:
+            asset_class_by_symbol = {
+                item.symbol.upper(): item.asset_class for item in config.watchlist
+            }
+            report_config.watchlist = [
+                WatchlistItem(
+                    symbol=sym,
+                    asset_class=asset_class_by_symbol.get(sym.upper(), "individual_stock"),
+                )
+                for sym in chartlist.symbols
+            ]
+        else:
+            print(
+                f"ChartList {sub.chartlist_name!r} not found for user "
+                f"{sub.user_id}; falling back to the default watchlist.",
+                file=sys.stderr,
+            )
+
+        report_env = env.model_copy(
+            update={"llm_provider": "auto" if sub.llm_mode == "auto" else "template"}
+        )
+        result = run_morning_report(report_config, report_env, sync=not args.no_sync)
+        payload = result["payload"]
+        report_date = (payload.as_of or payload.generated_at)[:10]
+
+        html_file = Path(result["html_path"])
+        html_text = html_file.read_text(encoding="utf-8") if html_file.is_file() else ""
+        repo.save_report(
+            sub.user_id,
+            report_date=report_date,
+            chartlist_name=sub.chartlist_name,
+            provider_used=result["provider_used"],
+            markdown=result["markdown"],
+            html=html_text,
+            payload=payload.model_dump(),
+        )
+
+        # 1-click unsubscribe link (public token endpoint on the API).
+        unsubscribe_url = (
+            f"{env.frontend_base_url.rstrip('/')}/api/subscriptions/unsubscribe/"
+            f"{sub.unsubscribe_token}"
+        )
+        markdown = (
+            result["markdown"]
+            + f"\n\n---\n\n[Unsubscribe from these morning reports]({unsubscribe_url})\n"
+        )
+        html_body = html_text
+        if html_body:
+            link = f'<p><a href="{unsubscribe_url}">Unsubscribe from these morning reports</a></p>'
+            if "</body>" in html_body:
+                html_body = html_body.replace("</body>", f"{link}</body>", 1)
+            else:
+                html_body += link
+
+        if args.dry_run:
+            print(
+                f"[dry-run] Would email {sub.recipient_email}: "
+                f"{sub.chartlist_name} report ({result['provider_used']})"
+            )
+            continue
+
+        email_env = env.model_copy(update={"smtp_to": sub.recipient_email})
+        ok = send_email_report(
+            f"Chan-Stocks Morning Report {report_date}",
+            markdown,
+            email_env,
+            html_body=html_body or None,
+        )
+        if ok:
+            sent += 1
+        print(f"{'Sent' if ok else 'FAILED'} report for {sub.recipient_email} ({sub.chartlist_name})")
+
+    if args.dry_run:
+        print(f"Dry run complete: {len(subscriptions)} subscription(s) processed, no emails sent.")
+    else:
+        print(f"Sent {sent} of {len(subscriptions)} scheduled report email(s).")
+    return 0
+
+
 def _cmd_create_invite(args: argparse.Namespace) -> int:
     """Create an invite code directly in the application database (admin bootstrap)."""
     from chan_stocks.db.engine import create_db_engine, create_session_factory, init_db
@@ -452,6 +587,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_serve(args, args.config)
         if args.command == "create-invite":
             return _cmd_create_invite(args)
+        if args.command == "send-scheduled-reports":
+            return _cmd_send_scheduled_reports(args, args.config)
         if args.command == "mcp":
             run_mcp_server(config_path=args.config, transport=args.transport)
             return 0

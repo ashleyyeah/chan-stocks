@@ -277,6 +277,7 @@ def run_morning_report(
         )
 
     payload = MorningReportPayload(
+        as_of=day,
         strategy_mode=config.portfolio.strategy_mode,
         tickers=analyses,
     )

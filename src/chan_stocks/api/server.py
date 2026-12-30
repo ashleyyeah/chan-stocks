@@ -13,8 +13,9 @@ from typing import Callable, Literal
 
 import pandas as pd
 import yfinance as yf
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from chan_stocks.auth.google import GoogleCodeExchanger
@@ -23,6 +24,7 @@ from chan_stocks.backtest import run_walk_forward_backtest
 from chan_stocks.config import (
     AppConfig,
     EnvSettings,
+    WatchlistItem,
     load_app_config,
     load_env_settings,
 )
@@ -36,7 +38,8 @@ from chan_stocks.data import (
 from chan_stocks.data.base import StoredTimeframe
 from chan_stocks.data.chartlists import ChartList, ChartListStore
 from chan_stocks.db.engine import create_db_engine, create_session_factory, init_db
-from chan_stocks.db.repository import AppRepository
+from chan_stocks.db.models import EmailSubscription, User, UserChartList, UserSettings
+from chan_stocks.db.repository import LOCAL_DEFAULT_USER_EMAIL, AppRepository
 from chan_stocks.indicators import (
     IndicatorParams,
     compute_all_indicators,
@@ -95,12 +98,96 @@ class ReportRequest(BaseModel):
     sync: bool = False
     llm_provider: str = "template"
     generate_charts_for: Literal["alerts_only", "all", "none"] = "none"
+    chartlist_name: str | None = None
 
 
 class ChartListUpsert(BaseModel):
     name: str
     symbols: list[str] = Field(default_factory=list)
     description: str = ""
+
+
+class UserSettingsUpdate(BaseModel):
+    """Partial update of one user's saved preferences; only present fields change."""
+
+    strategy_mode: Literal["strategy_a", "strategy_b"] | None = None
+    max_individual_stock_pct: int | None = Field(default=None, ge=0, le=100)
+    strict_weekly_sell3_filter: bool | None = None
+    overlap_tolerance_pct: float | None = Field(default=None, ge=0.0, le=0.05)
+    divergence_area_threshold: float | None = Field(default=None, ge=0.5, le=1.2)
+    allow_reclaim_buy2: bool | None = None
+    theme: Literal["light", "dark"] | None = None
+    indicator_settings: dict | None = None
+
+
+class SubscriptionUpsert(BaseModel):
+    """Create/update the caller's scheduled-email subscription for one ChartList."""
+
+    recipient_email: str | None = None  # defaults to the current user's email
+    chartlist_name: str = "Default Watchlist"
+    enabled: bool = True
+    llm_mode: Literal["template", "auto"] = "template"
+    schedule_time: str = "07:00"
+
+
+def _serialize_chartlist(c: UserChartList) -> dict:
+    return {
+        "name": c.name,
+        "description": c.description,
+        "symbols": list(c.symbols),
+        "updated_at": c.updated_at.isoformat() if c.updated_at else "",
+    }
+
+
+def _serialize_settings(s: UserSettings) -> dict:
+    return {
+        "strategy_mode": s.strategy_mode,
+        "max_individual_stock_pct": s.max_individual_stock_pct,
+        "strict_weekly_sell3_filter": s.strict_weekly_sell3_filter,
+        "overlap_tolerance_pct": s.overlap_tolerance_pct,
+        "divergence_area_threshold": s.divergence_area_threshold,
+        "allow_reclaim_buy2": s.allow_reclaim_buy2,
+        "theme": s.theme,
+        "indicator_settings": s.indicator_settings,
+        "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+    }
+
+
+def _serialize_sub(sub: EmailSubscription) -> dict:
+    """Subscription JSON for authenticated responses; NEVER leaks ``unsubscribe_token``."""
+    return {
+        "id": sub.id,
+        "chartlist_name": sub.chartlist_name,
+        "recipient_email": sub.recipient_email,
+        "enabled": sub.enabled,
+        "llm_mode": sub.llm_mode,
+        "schedule_time": sub.schedule_time,
+        "last_sent_at": sub.last_sent_at.isoformat() if sub.last_sent_at else None,
+    }
+
+
+def _apply_settings_to_config(
+    base_config: AppConfig, repo: AppRepository, user_id: str
+) -> AppConfig:
+    """Deep-copy *base_config* with the user's saved portfolio/Chan preferences applied.
+
+    Values are clamped into the same ranges the config schema enforces so a
+    hand-edited database row can never produce an invalid analysis config.
+    """
+    s = repo.get_or_create_settings(user_id)
+    cfg = base_config.model_copy(deep=True)
+    if s.strategy_mode in ("strategy_a", "strategy_b"):
+        cfg.portfolio.strategy_mode = s.strategy_mode
+    cfg.portfolio.max_individual_stock_pct = max(
+        0, min(100, int(s.max_individual_stock_pct))
+    )
+    cfg.portfolio.strict_weekly_sell3_filter = bool(s.strict_weekly_sell3_filter)
+    cfg.chan.overlap_tolerance_pct = max(0.0, min(0.05, float(s.overlap_tolerance_pct)))
+    cfg.chan.divergence_area_threshold = max(
+        0.5, min(1.2, float(s.divergence_area_threshold))
+    )
+    cfg.chan.allow_reclaim_buy2 = bool(s.allow_reclaim_buy2)
+    return cfg
 
 
 def _clean_float(val: object) -> float | None:
@@ -307,6 +394,11 @@ def create_app(
     app = FastAPI(title="Chan-Stocks API", version="0.1.0")
     app.state.repo = active_repo
     app.state.auth_deps = build_auth_dependencies(active_repo, env)
+    get_optional_user, get_current_user, require_admin = app.state.auth_deps
+
+    def _apply_user_settings_to_config(base_config: AppConfig, user_id: str) -> AppConfig:
+        """Deep-copy *base_config* with this tenant's saved analysis preferences applied."""
+        return _apply_settings_to_config(base_config, active_repo, user_id)
     # Cookie-capable CORS: explicit origins (plus a localhost/Tailscale/LAN regex)
     # instead of "*", because credentialed requests reject wildcard origins.
     _allowed_origins = list(
@@ -576,6 +668,7 @@ def create_app(
         symbol: str,
         asset_class: AssetClass | None = None,
         include_live: bool = False,
+        current_user: User = Depends(get_current_user),
     ) -> dict:
         sym = symbol.upper()
         daily_df = _ensure_synced(sym, "1Day")
@@ -591,7 +684,8 @@ def create_app(
         if resolved_class is None:
             resolved_class = "individual_stock"
 
-        ticker_config = config.model_copy(deep=True)
+        # Each tenant's saved Chan & portfolio settings govern their analysis.
+        ticker_config = _apply_user_settings_to_config(config, current_user.id)
         ticker_config.data.include_live_bar = include_live
 
         analysis = analyze_ticker(
@@ -612,6 +706,7 @@ def create_app(
         sgov_yield: float = 0.04,
         start_date: str | None = None,
         end_date: str | None = None,
+        current_user: User = Depends(get_current_user),
     ) -> dict:
         """Zero-lookahead walk-forward backtest of portfolio-rule variants."""
         sym = symbol.upper()
@@ -666,7 +761,10 @@ def create_app(
         return result
 
     @app.post("/api/sync/{symbol}")
-    def sync_symbol(symbol: str) -> dict:
+    def sync_symbol(
+        symbol: str,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
         """Force an on-demand sync of a ticker into SQLite."""
         sym = symbol.upper()
         _ensure_synced(sym, "1Day", force=True)
@@ -683,11 +781,37 @@ def create_app(
         }
 
     @app.post("/api/report")
-    def report(body: ReportRequest | None = None) -> dict:
+    def report(
+        body: ReportRequest | None = None,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
         req = body or ReportRequest()
 
-        report_config = config.model_copy(deep=True)
+        # The requesting tenant's saved settings govern their report analysis.
+        report_config = _apply_user_settings_to_config(config, current_user.id)
         report_config.reporting.generate_charts_for = req.generate_charts_for
+
+        if req.chartlist_name:
+            chartlist = next(
+                (
+                    c
+                    for c in active_repo.list_chartlists(current_user.id)
+                    if c.name == req.chartlist_name
+                ),
+                None,
+            )
+            if chartlist is None:
+                raise HTTPException(status_code=404, detail="ChartList not found.")
+            asset_class_by_symbol = {
+                item.symbol.upper(): item.asset_class for item in config.watchlist
+            }
+            report_config.watchlist = [
+                WatchlistItem(
+                    symbol=sym,
+                    asset_class=asset_class_by_symbol.get(sym.upper(), "individual_stock"),
+                )
+                for sym in chartlist.symbols
+            ]
 
         report_env = env.model_copy(update={"llm_provider": req.llm_provider})
 
@@ -699,7 +823,20 @@ def create_app(
             store=store,
         )
         payload = result["payload"]
+
+        html_file = Path(result["html_path"])
+        saved_report = active_repo.save_report(
+            current_user.id,
+            report_date=(payload.as_of or payload.generated_at)[:10],
+            chartlist_name=req.chartlist_name or "Default Watchlist",
+            provider_used=result["provider_used"],
+            markdown=result["markdown"],
+            html=html_file.read_text(encoding="utf-8") if html_file.is_file() else "",
+            payload=payload.model_dump(),
+        )
+
         return {
+            "report_id": saved_report.id,
             "provider_used": result["provider_used"],
             "report_path": str(result["report_path"]),
             "html_path": str(result["html_path"]),
@@ -709,62 +846,195 @@ def create_app(
         }
 
     @app.get("/api/reports")
-    def list_reports() -> dict:
-        """List saved Morning Reports (newest first) with companion-file metadata."""
-        out_dir = Path(config.reporting.output_dir)
-        reports: list[dict] = []
-        if out_dir.exists():
-            for f in sorted(out_dir.iterdir(), reverse=True):
-                m = _REPORT_FILENAME_RE.match(f.name)
-                if not m or not f.is_file():
-                    continue
-                day = m.group(1)
-                reports.append(
-                    {
-                        "filename": f.name,
-                        "date": day,
-                        "has_html": (out_dir / f"{day}_morning_report.html").exists(),
-                        "has_json": (out_dir / f"{day}_analysis.json").exists(),
-                        "size_bytes": f.stat().st_size,
-                    }
-                )
+    def list_reports(current_user: User = Depends(get_current_user)) -> dict:
+        """List the caller's saved Morning Reports (newest first) with metadata."""
+        reports: list[dict] = [
+            {
+                "id": r.id,
+                "filename": r.id,
+                "date": r.report_date,
+                "chartlist_name": r.chartlist_name,
+                "provider_used": r.provider_used,
+                "has_html": bool(r.html),
+                "has_json": bool(r.payload),
+                "size_bytes": len(r.markdown.encode("utf-8")),
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in active_repo.list_reports(current_user.id)
+        ]
+
+        # Legacy local-dev compatibility ONLY: the implicit local admin (and only
+        # when auth is not required) also sees pre-multi-user disk reports. Real
+        # authenticated users NEVER read from the shared disk directory.
+        if not env.auth_required and current_user.email == LOCAL_DEFAULT_USER_EMAIL:
+            out_dir = Path(config.reporting.output_dir)
+            if out_dir.exists():
+                for f in sorted(out_dir.iterdir(), reverse=True):
+                    m = _REPORT_FILENAME_RE.match(f.name)
+                    if not m or not f.is_file():
+                        continue
+                    day = m.group(1)
+                    reports.append(
+                        {
+                            "filename": f.name,
+                            "date": day,
+                            "has_html": (out_dir / f"{day}_morning_report.html").exists(),
+                            "has_json": (out_dir / f"{day}_analysis.json").exists(),
+                            "size_bytes": f.stat().st_size,
+                        }
+                    )
         return {"reports": reports}
 
-    @app.get("/api/reports/{filename}")
-    def get_report(filename: str) -> dict:
-        """Return the Markdown content of one saved Morning Report."""
-        m = _REPORT_FILENAME_RE.match(filename)
-        if not m:
-            raise HTTPException(status_code=400, detail="Invalid report filename.")
-        path = Path(config.reporting.output_dir) / filename
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Report not found.")
-        return {
-            "filename": filename,
-            "date": m.group(1),
-            "markdown": path.read_text(encoding="utf-8"),
-        }
+    @app.get("/api/reports/{report_ref}")
+    def get_report(
+        report_ref: str,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
+        """Return the Markdown content of one of the caller's saved Morning Reports."""
+        r = active_repo.get_report(current_user.id, report_ref)
+        if r is not None:
+            return {
+                "id": r.id,
+                "filename": r.id,
+                "date": r.report_date,
+                "chartlist_name": r.chartlist_name,
+                "provider_used": r.provider_used,
+                "markdown": r.markdown,
+            }
+
+        # Legacy local-dev disk fallback for the implicit local admin only.
+        if not env.auth_required and current_user.email == LOCAL_DEFAULT_USER_EMAIL:
+            m = _REPORT_FILENAME_RE.match(report_ref)
+            if not m:
+                raise HTTPException(status_code=400, detail="Invalid report filename.")
+            path = Path(config.reporting.output_dir) / report_ref
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail="Report not found.")
+            return {
+                "filename": report_ref,
+                "date": m.group(1),
+                "markdown": path.read_text(encoding="utf-8"),
+            }
+
+        # Strictly hides other tenants' reports (and bogus refs) behind a 404.
+        raise HTTPException(status_code=404, detail="Report not found.")
 
     @app.get("/api/chartlists")
-    def list_chartlists() -> dict:
-        chartlist_store.ensure_default_chartlist(
-            [item.symbol for item in config.watchlist]
+    def list_chartlists(current_user: User = Depends(get_current_user)) -> dict:
+        # One-time migration: local-dev users keep their pre-multi-user watchlists
+        # by copying legacy ChartListStore rows into the tenant DB on first use.
+        if (
+            not env.auth_required
+            and current_user.email == LOCAL_DEFAULT_USER_EMAIL
+            and not active_repo.list_chartlists(current_user.id)
+        ):
+            for legacy in chartlist_store.list_chartlists():
+                active_repo.save_chartlist(
+                    current_user.id,
+                    legacy.name,
+                    legacy.symbols,
+                    description=legacy.description,
+                )
+
+        active_repo.ensure_default_chartlist(
+            current_user.id, [item.symbol for item in config.watchlist]
         )
-        return {"chartlists": [c.model_dump() for c in chartlist_store.list_chartlists()]}
+        return {
+            "chartlists": [
+                _serialize_chartlist(c)
+                for c in active_repo.list_chartlists(current_user.id)
+            ]
+        }
 
     @app.post("/api/chartlists")
-    def upsert_chartlist(body: ChartListUpsert) -> dict:
-        saved = chartlist_store.save_chartlist(
+    def upsert_chartlist(
+        body: ChartListUpsert,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
+        saved = active_repo.save_chartlist(
+            current_user.id,
             body.name,
             body.symbols,
             description=body.description,
         )
-        return saved.model_dump()
+        return _serialize_chartlist(saved)
 
     @app.delete("/api/chartlists/{name}")
-    def delete_chartlist(name: str) -> dict:
-        deleted = chartlist_store.delete_chartlist(name)
+    def delete_chartlist(
+        name: str,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
+        deleted = active_repo.delete_chartlist(current_user.id, name)
         return {"deleted": deleted}
+
+    # ------------------------------------------------- per-user settings (Chunk 14)
+
+    @app.get("/api/settings")
+    def get_settings(current_user: User = Depends(get_current_user)) -> dict:
+        return _serialize_settings(active_repo.get_or_create_settings(current_user.id))
+
+    @app.put("/api/settings")
+    def update_settings(
+        body: UserSettingsUpdate,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
+        updated = active_repo.update_settings(
+            current_user.id, **body.model_dump(exclude_none=True)
+        )
+        return _serialize_settings(updated)
+
+    # --------------------------------------- email subscriptions (Chunk 14)
+
+    @app.get("/api/subscriptions")
+    def list_subscriptions(current_user: User = Depends(get_current_user)) -> dict:
+        return {
+            "subscriptions": [
+                _serialize_sub(s) for s in active_repo.list_subscriptions(current_user.id)
+            ]
+        }
+
+    @app.post("/api/subscriptions")
+    def upsert_subscription(
+        body: SubscriptionUpsert,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
+        email = (body.recipient_email or current_user.email).strip()
+        if "@" not in email:
+            raise HTTPException(
+                status_code=400, detail="Please provide a valid email address."
+            )
+        sub = active_repo.upsert_subscription(
+            current_user.id,
+            recipient_email=email,
+            chartlist_name=body.chartlist_name.strip() or "Default Watchlist",
+            enabled=body.enabled,
+            llm_mode=body.llm_mode,
+            schedule_time=body.schedule_time,
+        )
+        return _serialize_sub(sub)
+
+    @app.delete("/api/subscriptions/{sub_id}")
+    def delete_subscription(
+        sub_id: str,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
+        deleted = active_repo.delete_subscription(current_user.id, sub_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Subscription not found.")
+        return {"deleted": True}
+
+    @app.get("/api/subscriptions/unsubscribe/{token}")
+    def unsubscribe(token: str) -> HTMLResponse:
+        """Public 1-click unsubscribe from an email link; no authentication."""
+        if not active_repo.disable_by_unsubscribe_token(token):
+            return HTMLResponse(
+                "<h1>Invalid or already-unsubscribed link</h1>", status_code=404
+            )
+        return HTMLResponse(
+            "<h1>Unsubscribed</h1>"
+            "<p>You have been unsubscribed from Chan Stocks Morning Reports.</p>",
+            status_code=200,
+        )
 
     @app.get("/api/symbols/search")
     def search_symbols(q: str = "") -> dict:

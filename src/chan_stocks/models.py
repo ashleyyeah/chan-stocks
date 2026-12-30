@@ -217,5 +217,6 @@ class TickerAnalysis(BaseModel):
 
 class MorningReportPayload(BaseModel):
     generated_at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    as_of: str = ""  # report session date ("YYYY-MM-DD") the pipeline ran for
     strategy_mode: str
     tickers: list[TickerAnalysis] = Field(default_factory=list)
