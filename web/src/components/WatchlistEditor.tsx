@@ -45,6 +45,8 @@ export default function WatchlistEditor({
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
   const [symbols, setSymbols] = useState<string[]>(initialSymbols);
+  const [isCreatingNew, setIsCreatingNew] = useState(!initialName);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   // ---------- ticker search / browse ----------
   const [options, setOptions] = useState<SymbolOption[]>([]);
@@ -112,9 +114,12 @@ export default function WatchlistEditor({
   };
 
   const startNewList = () => {
+    setIsCreatingNew(true);
+    setConfirmingDelete(false);
     setName("");
     setDescription("");
     setSymbols([]);
+    setError(null);
   };
 
   // ---------- save / delete ----------
@@ -302,7 +307,10 @@ export default function WatchlistEditor({
         </div>
 
         {/* ---------- footer ---------- */}
-        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <div
+          className="row"
+          style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}
+        >
           <button
             type="button"
             className="btn primary"
@@ -319,19 +327,57 @@ export default function WatchlistEditor({
           >
             Cancel
           </button>
-          {canDelete && onDelete && (
-            <button
-              type="button"
-              className="btn"
-              style={{ color: "var(--down)" }}
-              onClick={() => void handleDelete()}
-              disabled={busy}
-            >
-              Delete
-            </button>
-          )}
           {error && (
             <span style={{ color: "var(--down)", fontSize: 12 }}>{error}</span>
+          )}
+          {canDelete && onDelete && !isCreatingNew && (
+            <div
+              className="row"
+              style={{ marginLeft: "auto", gap: 6, alignItems: "center" }}
+            >
+              {confirmingDelete ? (
+                <>
+                  <span style={{ fontSize: 12, color: "var(--down)", fontWeight: 500 }}>
+                    Delete &ldquo;{initialName}&rdquo;?
+                  </span>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{
+                      color: "var(--down)",
+                      background: "var(--down-bg)",
+                      borderColor: "var(--down)",
+                      fontWeight: 600,
+                    }}
+                    onClick={() => void handleDelete()}
+                    disabled={busy}
+                  >
+                    {busy ? "Deleting…" : "Confirm Delete"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setConfirmingDelete(false)}
+                    disabled={busy}
+                  >
+                    Keep
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{
+                    color: "var(--down)",
+                    background: "var(--down-bg)",
+                  }}
+                  onClick={() => setConfirmingDelete(true)}
+                  disabled={busy}
+                >
+                  Delete Watchlist
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>

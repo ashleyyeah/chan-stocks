@@ -348,6 +348,7 @@ export default function HomePage() {
       {/* ================= watchlist editor ================= */}
       {editorOpen && (
         <WatchlistEditor
+          key={activeListName ?? "new"}
           initialName={activeList?.name ?? ""}
           initialDescription={activeList?.description ?? ""}
           initialSymbols={symbols}
