@@ -1,0 +1,543 @@
+"use client";
+
+/**
+ * Walk-Forward Backtest page: runs the zero-lookahead backtest engine against
+ * any watchlist symbol (or a custom ticker) and compares all 6 portfolio-rule
+ * variants — equity-curve comparison chart (Lightweight Charts, theme-synced)
+ * plus a metrics table with best-Sharpe / lowest-drawdown highlights.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ColorType,
+  LineSeries,
+  createChart,
+  type IChartApi,
+  type ISeriesApi,
+} from "lightweight-charts";
+import {
+  fetchBacktest,
+  fetchChartLists,
+  type BacktestReport,
+  type ChartList,
+} from "@/lib/api";
+
+// ---------- variant palette (distinct per variant; brightened in Dark mode) ----------
+
+const VARIANT_COLOR_LIGHT: Record<string, string> = {
+  buy_and_hold: "#64748b",
+  strategy_b_strict: "#15803d",
+  strategy_b_unfiltered: "#d97706",
+  strategy_b_zero_tol: "#0891b2",
+  strategy_b_high_conviction: "#2563eb",
+  strategy_a_core_tactical: "#7c3aed",
+};
+
+const VARIANT_COLOR_DARK: Record<string, string> = {
+  buy_and_hold: "#94a3b8",
+  strategy_b_strict: "#30d158",
+  strategy_b_unfiltered: "#f59e0b",
+  strategy_b_zero_tol: "#22d3ee",
+  strategy_b_high_conviction: "#60a5fa",
+  strategy_a_core_tactical: "#a78bfa",
+};
+
+const FALLBACK_COLOR = "#64748b";
+
+function variantColor(name: string, isDark: boolean): string {
+  const map = isDark ? VARIANT_COLOR_DARK : VARIANT_COLOR_LIGHT;
+  return map[name] ?? FALLBACK_COLOR;
+}
+
+// ---------- chart palette (matches MultiPaneChart's theme tokens) ----------
+
+function chartPalette(isDark: boolean) {
+  return isDark
+    ? {
+        bg: "#1c1c1e",
+        text: "#98989d",
+        grid: "rgba(255, 255, 255, 0.07)",
+        border: "rgba(255, 255, 255, 0.12)",
+      }
+    : {
+        bg: "#ffffff",
+        text: "#6e6e73",
+        grid: "rgba(0, 0, 0, 0.055)",
+        border: "rgba(0, 0, 0, 0.10)",
+      };
+}
+
+const STEP_OPTIONS: { key: number; label: string }[] = [
+  { key: 5, label: "5d" },
+  { key: 10, label: "10d" },
+  { key: 20, label: "20d" },
+];
+
+const SGOV_OPTIONS: { key: number; label: string }[] = [
+  { key: 0, label: "0%" },
+  { key: 0.04, label: "4%" },
+  { key: 0.05, label: "5%" },
+];
+
+export default function BacktestPage() {
+  // ---------- watchlist ----------
+  const [chartLists, setChartLists] = useState<ChartList[]>([]);
+  const [activeSymbol, setActiveSymbol] = useState<string>("SPY");
+  const [customTicker, setCustomTicker] = useState("");
+
+  // ---------- run parameters ----------
+  const [stepDays, setStepDays] = useState<number>(5);
+  const [sgovYield, setSgovYield] = useState<number>(0.04);
+
+  // ---------- report state ----------
+  const [report, setReport] = useState<BacktestReport | null>(null);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Track the latest run so stale responses are discarded.
+  const runGenRef = useRef(0);
+  // Remember which params the displayed report was produced with (for Retry).
+  const lastParamsRef = useRef<{ symbol: string; step: number; sgovYield: number }>({
+    symbol: "SPY",
+    step: 5,
+    sgovYield: 0.04,
+  });
+
+  // ---------- legend visibility ----------
+  const [hiddenVariants, setHiddenVariants] = useState<Set<string>>(new Set());
+
+  // ---------- theme sync ----------
+  const [isDark, setIsDark] = useState(false);
+  useEffect(() => {
+    const sync = () =>
+      setIsDark(document.documentElement.dataset.theme === "dark");
+    sync();
+    window.addEventListener("chan-theme-change", sync);
+    return () => window.removeEventListener("chan-theme-change", sync);
+  }, []);
+
+  // ---------- load watchlist on mount; auto-run the default SPY backtest ----------
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetchChartLists();
+        if (cancelled) return;
+        setChartLists(res.chartlists);
+      } catch {
+        // Watchlist load failure is non-fatal: SPY still runs below.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const runBacktest = useCallback(
+    async (symbol: string, step: number, yieldPct: number) => {
+      const trimmed = symbol.trim().toUpperCase();
+      if (!trimmed) return;
+      runGenRef.current += 1;
+      const gen = runGenRef.current;
+      lastParamsRef.current = { symbol: trimmed, step, sgovYield: yieldPct };
+      setRunning(true);
+      setError(null);
+      try {
+        const res = await fetchBacktest(trimmed, {
+          step,
+          sgovYield: yieldPct,
+        });
+        if (gen !== runGenRef.current) return; // stale; discard
+        setReport(res);
+        setActiveSymbol(trimmed);
+      } catch (err) {
+        if (gen !== runGenRef.current) return;
+        setReport(null);
+        setError(err instanceof Error ? err.message : "backtest failed");
+      } finally {
+        if (gen === runGenRef.current) setRunning(false);
+      }
+    },
+    [],
+  );
+
+  // Initial mount: auto-run SPY with the default parameters.
+  const bootedRef = useRef(false);
+  useEffect(() => {
+    if (bootedRef.current) return;
+    bootedRef.current = true;
+    void runBacktest("SPY", 5, 0.04);
+  }, [runBacktest]);
+
+  // ---------- watchlist symbols (active list) ----------
+  const activeList = useMemo(() => chartLists[0] ?? null, [chartLists]);
+  const watchSymbols = useMemo(() => {
+    const syms = activeList?.symbols ?? [];
+    return syms.length > 0 ? syms : ["SPY"];
+  }, [activeList]);
+
+  // ---------- chart ----------
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+
+  // Recreate the chart whenever data, visibility, or theme changes — cheap for
+  // a 340px line chart and avoids stale series/color state entirely.
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el || !report) return;
+
+    const pal = chartPalette(isDark);
+    const chart = createChart(el, {
+      width: el.clientWidth || 800,
+      height: 340,
+      layout: {
+        background: { type: ColorType.Solid, color: pal.bg },
+        textColor: pal.text,
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: pal.grid },
+        horzLines: { color: pal.grid },
+      },
+      rightPriceScale: {
+        borderColor: pal.border,
+        scaleMargins: { top: 0.08, bottom: 0.08 },
+      },
+      timeScale: {
+        borderColor: pal.border,
+        rightOffset: 4,
+      },
+      localization: {
+        priceFormatter: (price: number) => price.toFixed(2),
+      },
+    });
+    chartRef.current = chart;
+
+    for (const result of report.results) {
+      if (hiddenVariants.has(result.variant.name)) continue;
+      const series: ISeriesApi<"Line"> = chart.addSeries(LineSeries, {
+        color: variantColor(result.variant.name, isDark),
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        title: result.variant.name,
+      });
+      series.setData(
+        result.equity_curve.map((pt) => ({
+          time: pt.date as `${number}-${number}-${number}`,
+          value: pt.equity,
+        })),
+      );
+    }
+
+    const onResize = () => {
+      if (chartContainerRef.current) {
+        chart.applyOptions({ width: chartContainerRef.current.clientWidth });
+      }
+    };
+    window.addEventListener("resize", onResize);
+
+    return () => {
+      window.removeEventListener("resize", onResize);
+      chart.remove();
+      chartRef.current = null;
+    };
+  }, [report, hiddenVariants, isDark]);
+
+  // ---------- derived table highlights ----------
+  const { bestSharpeName, bestMaxDdName } = useMemo(() => {
+    if (!report) return { bestSharpeName: null, bestMaxDdName: null };
+    let bestSharpe: string | null = null;
+    let bestSharpeVal = -Infinity;
+    let bestMaxDd: string | null = null;
+    let bestMaxDdVal = Infinity;
+    for (const r of report.results) {
+      if (r.sharpe_ratio > bestSharpeVal) {
+        bestSharpeVal = r.sharpe_ratio;
+        bestSharpe = r.variant.name;
+      }
+      // max_drawdown_pct is a positive percentage; lowest wins.
+      if (r.max_drawdown_pct < bestMaxDdVal) {
+        bestMaxDdVal = r.max_drawdown_pct;
+        bestMaxDd = r.variant.name;
+      }
+    }
+    return { bestSharpeName: bestSharpe, bestMaxDdName: bestMaxDd };
+  }, [report]);
+
+  const toggleVariant = (name: string) => {
+    setHiddenVariants((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
+  return (
+    <div className="stack" style={{ gap: 16 }}>
+      {/* ================= control bar ================= */}
+      <div className="card" style={{ padding: "12px 16px" }}>
+        <div className="row" style={{ gap: 10 }}>
+          {/* watchlist symbol buttons */}
+          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+            {watchSymbols.map((sym) => (
+              <button
+                key={sym}
+                type="button"
+                className={sym === activeSymbol ? "btn primary" : "btn"}
+                style={{ padding: "4px 10px", fontSize: 12.5 }}
+                onClick={() => {
+                  setActiveSymbol(sym);
+                  setCustomTicker("");
+                  void runBacktest(sym, stepDays, sgovYield);
+                }}
+              >
+                {sym}
+              </button>
+            ))}
+          </div>
+
+          {/* custom ticker input */}
+          <input
+            className="input mono"
+            style={{ width: 110, textTransform: "uppercase" }}
+            placeholder="Ticker…"
+            aria-label="Custom ticker symbol"
+            value={customTicker}
+            onChange={(e) => setCustomTicker(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                void runBacktest(customTicker, stepDays, sgovYield);
+              }
+            }}
+          />
+
+          <span className="header-spacer" />
+
+          {/* walk-forward step */}
+          <label className="muted" style={{ fontSize: 12 }}>
+            Step
+          </label>
+          <div className="seg-control">
+            {STEP_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={stepDays === opt.key ? "seg-btn active" : "seg-btn"}
+                onClick={() => setStepDays(opt.key)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* SGOV cash yield */}
+          <label className="muted" style={{ fontSize: 12 }}>
+            SGOV Yield
+          </label>
+          <div className="seg-control">
+            {SGOV_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={sgovYield === opt.key ? "seg-btn active" : "seg-btn"}
+                onClick={() => setSgovYield(opt.key)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            className="btn primary"
+            disabled={running}
+            onClick={() =>
+              void runBacktest(
+                customTicker.trim() ? customTicker : activeSymbol,
+                stepDays,
+                sgovYield,
+              )
+            }
+          >
+            {running ? "Running…" : "Run Backtest"}
+          </button>
+        </div>
+      </div>
+
+      {/* ================= equity curve chart ================= */}
+      <div className="card">
+        <div className="card-title">Equity Curve Comparison</div>
+
+        {/* clickable legend toggles */}
+        {report && (
+          <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+            {report.results.map((r) => {
+              const hidden = hiddenVariants.has(r.variant.name);
+              return (
+                <button
+                  key={r.variant.name}
+                  type="button"
+                  className="btn"
+                  style={{
+                    padding: "3px 10px",
+                    fontSize: 12,
+                    opacity: hidden ? 0.45 : 1,
+                    textDecoration: hidden ? "line-through" : "none",
+                  }}
+                  aria-pressed={!hidden}
+                  title={r.variant.description}
+                  onClick={() => toggleVariant(r.variant.name)}
+                >
+                  <span
+                    aria-hidden
+                    style={{
+                      display: "inline-block",
+                      width: 10,
+                      height: 10,
+                      borderRadius: 3,
+                      marginRight: 6,
+                      verticalAlign: -1,
+                      background: variantColor(r.variant.name, isDark),
+                    }}
+                  />
+                  {r.variant.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {running && !report && (
+          <p className="muted" style={{ padding: "40px 0", textAlign: "center" }}>
+            Running walk-forward backtest…
+          </p>
+        )}
+
+        {!running && error && (
+          <div className="stack" style={{ gap: 8, padding: "24px 0" }}>
+            <p style={{ color: "var(--down)", fontSize: 13 }}>{error}</p>
+            <button
+              className="btn"
+              style={{ alignSelf: "flex-start" }}
+              onClick={() =>
+                void runBacktest(
+                  lastParamsRef.current.symbol,
+                  lastParamsRef.current.step,
+                  lastParamsRef.current.sgovYield,
+                )
+              }
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {report && (
+          <div ref={chartContainerRef} style={{ height: 340, minWidth: 0 }} />
+        )}
+      </div>
+
+      {/* ================= variant comparison table ================= */}
+      {report && (
+        <div className="card">
+          <div
+            className="card-title"
+            style={{ marginBottom: 12, textTransform: "none", letterSpacing: 0 }}
+          >
+            <span className="mono" style={{ fontWeight: 700, fontSize: 14 }}>
+              {report.symbol}
+            </span>{" "}
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              ({report.start_date} → {report.end_date}) ·{" "}
+              {report.bars_evaluated} evaluation points · SGOV{" "}
+              {(report.sgov_annual_yield * 100).toFixed(1)}%
+            </span>
+          </div>
+
+          <div className="md-report-table-wrap" style={{ margin: 0 }}>
+            <table className="md-report-table">
+              <thead>
+                <tr>
+                  <th>Variant</th>
+                  <th>Return</th>
+                  <th>CAGR</th>
+                  <th>MaxDD</th>
+                  <th>Sharpe</th>
+                  <th>Calmar</th>
+                  <th>Time in Mkt</th>
+                  <th>Def Exits</th>
+                  <th>Whipsaws</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.results.map((r) => (
+                  <tr key={r.variant.name}>
+                    <td title={r.variant.description}>
+                      <span
+                        aria-hidden
+                        style={{
+                          display: "inline-block",
+                          width: 8,
+                          height: 8,
+                          borderRadius: 2,
+                          marginRight: 7,
+                          verticalAlign: 0,
+                          background: variantColor(r.variant.name, isDark),
+                        }}
+                      />
+                      <span className="mono" style={{ fontSize: 12 }}>
+                        {r.variant.name}
+                      </span>
+                    </td>
+                    <td
+                      className="mono"
+                      style={{
+                        color:
+                          r.total_return_pct >= 0 ? "var(--up)" : "var(--down)",
+                        fontWeight: 600,
+                      }}
+                    >
+                      {r.total_return_pct.toFixed(1)}%
+                    </td>
+                    <td className="mono">{r.cagr_pct.toFixed(2)}%</td>
+                    <td
+                      className="mono"
+                      style={
+                        r.variant.name === bestMaxDdName
+                          ? { color: "var(--up)", fontWeight: 700 }
+                          : undefined
+                      }
+                    >
+                      {r.max_drawdown_pct.toFixed(1)}%
+                    </td>
+                    <td
+                      className="mono"
+                      style={
+                        r.variant.name === bestSharpeName
+                          ? { color: "var(--up)", fontWeight: 700 }
+                          : undefined
+                      }
+                    >
+                      {r.sharpe_ratio.toFixed(2)}
+                    </td>
+                    <td className="mono">{r.calmar_ratio.toFixed(2)}</td>
+                    <td className="mono">{r.time_in_market_pct.toFixed(1)}%</td>
+                    <td className="mono">{r.defensive_switches}</td>
+                    <td className="mono">{r.whipsaw_exits}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
+            Highest Sharpe and lowest Max Drawdown highlighted in green. Zero
+            lookahead: each evaluation point only uses data available at that
+            bar; cash parked in SGOV accrues the configured annual yield.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

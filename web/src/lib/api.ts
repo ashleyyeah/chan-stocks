@@ -504,6 +504,89 @@ export function deleteChartList(name: string): Promise<{ deleted: boolean }> {
   );
 }
 
+// ---------- Backtest ----------
+
+export interface BacktestVariant {
+  name: string;
+  description: string;
+  strategy_mode: "strategy_a" | "strategy_b" | "buy_and_hold";
+  strict_weekly_sell3_filter: boolean;
+  overlap_tolerance_pct: number;
+  allow_zhongshu_reclaim_buy2: boolean;
+  uptrend_weight?: number | null;
+  chop_weight?: number | null;
+  downtrend_weight?: number | null;
+}
+
+export interface EquityPoint {
+  date: string;
+  close: number;
+  equity: number;
+  drawdown_pct: number;
+  equity_weight: number;
+  macro_regime: string;
+}
+
+export interface BacktestVariantResult {
+  variant: BacktestVariant;
+  total_return_pct: number;
+  cagr_pct: number;
+  max_drawdown_pct: number;
+  sharpe_ratio: number;
+  calmar_ratio: number;
+  time_in_market_pct: number;
+  defensive_switches: number;
+  whipsaw_exits: number;
+  trades_count: number;
+  equity_curve: EquityPoint[];
+}
+
+export interface BacktestReport {
+  symbol: string;
+  start_date: string;
+  end_date: string;
+  bars_evaluated: number;
+  step_days: number;
+  sgov_annual_yield: number;
+  results: BacktestVariantResult[];
+}
+
+export function fetchBacktest(
+  symbol: string,
+  opts: { step?: number; warmup?: number; sgovYield?: number } = {},
+): Promise<BacktestReport> {
+  const params = new URLSearchParams();
+  if (opts.step != null) params.set("step", String(opts.step));
+  if (opts.warmup != null) params.set("warmup", String(opts.warmup));
+  if (opts.sgovYield != null) params.set("sgov_yield", String(opts.sgovYield));
+  const qs = params.toString() ? `?${params}` : "";
+  return request<BacktestReport>(`/api/backtest/${encodeURIComponent(symbol.toUpperCase())}${qs}`);
+}
+
+// ---------- Saved Report History ----------
+
+export interface SavedReportMeta {
+  filename: string;
+  date: string;
+  has_html: boolean;
+  has_json: boolean;
+  size_bytes: number;
+}
+
+export interface SavedReportContent {
+  filename: string;
+  date: string;
+  markdown: string;
+}
+
+export function fetchReports(): Promise<{ reports: SavedReportMeta[] }> {
+  return request<{ reports: SavedReportMeta[] }>("/api/reports");
+}
+
+export function fetchReportContent(filename: string): Promise<SavedReportContent> {
+  return request<SavedReportContent>(`/api/reports/${encodeURIComponent(filename)}`);
+}
+
 // ---------- Symbol search (ticker picker catalog) ----------
 
 export interface SymbolOption {
