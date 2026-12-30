@@ -372,6 +372,7 @@ export interface ReportRequest {
 }
 
 export interface ReportResponse {
+  report_id?: string;
   provider_used: string;
   report_path: string;
   html_path: string;

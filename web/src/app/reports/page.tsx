@@ -111,11 +111,13 @@ export default function ReportsPage() {
         fetchChartLists(),
         fetchSubscriptions(),
       ]);
-      setChartlistNames(listsRes.chartlists.map((c) => c.name));
+      const names = listsRes.chartlists.map((c) => c.name);
+      const defaultName =
+        names.find((n) => n === "Default Watchlist") ?? names[0] ?? "";
+      setChartlistNames(names);
       setSubscriptions(subsRes.subscriptions);
-      setSubWatchlist((prev) =>
-        prev || listsRes.chartlists[0]?.name || "",
-      );
+      setSubWatchlist((prev) => prev || defaultName);
+      setGenWatchlist((prev) => prev || defaultName);
     } catch (err) {
       setSubError(
         err instanceof Error ? err.message : "failed to load subscriptions",
@@ -254,13 +256,17 @@ export default function ReportsPage() {
         chartlist_name: genWatchlist || undefined,
       });
       const list = await loadReports();
-      const filename = filenameFromReportPath(res.report_path);
+      const filename =
+        res.report_id || filenameFromReportPath(res.report_path);
+      const dateStr =
+        res.payload?.as_of?.slice(0, 10) ||
+        filenameFromReportPath(res.report_path).slice(0, 10);
       // Immediately store the fresh payload + markdown so the Visual Digest
       // with its annotated PNG screenshots renders right away, even before
       // the archive selection effect (if any) refetches from the server.
       setContent({
         filename,
-        date: filename.slice(0, 10),
+        date: dateStr,
         markdown: res.markdown,
         chartlist_name: genWatchlist || undefined,
         payload: res.payload ?? null,

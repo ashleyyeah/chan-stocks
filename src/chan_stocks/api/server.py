@@ -808,17 +808,23 @@ def create_app(
         report_config = _apply_user_settings_to_config(config, current_user.id)
         report_config.reporting.generate_charts_for = req.generate_charts_for
 
+        user_chartlists = active_repo.list_chartlists(current_user.id)
+        chosen_chartlist = None
         if req.chartlist_name:
-            chartlist = next(
-                (
-                    c
-                    for c in active_repo.list_chartlists(current_user.id)
-                    if c.name == req.chartlist_name
-                ),
+            chosen_chartlist = next(
+                (c for c in user_chartlists if c.name == req.chartlist_name),
                 None,
             )
-            if chartlist is None:
+            if chosen_chartlist is None:
                 raise HTTPException(status_code=404, detail="ChartList not found.")
+        elif user_chartlists:
+            # Prefer the user's saved Default Watchlist over static config.yaml.
+            chosen_chartlist = next(
+                (c for c in user_chartlists if c.name == "Default Watchlist"),
+                None,
+            )
+
+        if chosen_chartlist is not None and chosen_chartlist.symbols:
             asset_class_by_symbol = {
                 item.symbol.upper(): item.asset_class for item in config.watchlist
             }
@@ -827,8 +833,13 @@ def create_app(
                     symbol=sym,
                     asset_class=asset_class_by_symbol.get(sym.upper(), "individual_stock"),
                 )
-                for sym in chartlist.symbols
+                for sym in chosen_chartlist.symbols
             ]
+        resolved_chartlist_name = (
+            chosen_chartlist.name
+            if chosen_chartlist is not None
+            else (req.chartlist_name or "Default Watchlist")
+        )
 
         report_env = env.model_copy(update={"llm_provider": req.llm_provider})
 
@@ -845,7 +856,7 @@ def create_app(
         saved_report = active_repo.save_report(
             current_user.id,
             report_date=(payload.as_of or payload.generated_at)[:10],
-            chartlist_name=req.chartlist_name or "Default Watchlist",
+            chartlist_name=resolved_chartlist_name,
             provider_used=result["provider_used"],
             markdown=result["markdown"],
             html=html_file.read_text(encoding="utf-8") if html_file.is_file() else "",
