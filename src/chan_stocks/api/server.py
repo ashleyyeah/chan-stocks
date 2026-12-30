@@ -42,6 +42,56 @@ Timeframe = Literal["1Week", "1Day", "1Hour"]
 
 _REPORT_FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_morning_report\.md$")
 
+# Curated ticker catalog for the dashboard's searchable ticker picker: major
+# ETFs and stocks, grouped into display categories.
+_POPULAR_SYMBOLS: list[dict[str, str]] = [
+    # Core ETFs
+    {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "category": "Core ETFs"},
+    {"symbol": "QQQ", "name": "Invesco QQQ Trust (Nasdaq 100)", "category": "Core ETFs"},
+    {"symbol": "VOO", "name": "Vanguard S&P 500 ETF", "category": "Core ETFs"},
+    {"symbol": "VTI", "name": "Vanguard Total Stock Market ETF", "category": "Core ETFs"},
+    {"symbol": "IWM", "name": "iShares Russell 2000 ETF", "category": "Core ETFs"},
+    {"symbol": "DIA", "name": "SPDR Dow Jones Industrial Average ETF", "category": "Core ETFs"},
+    {"symbol": "SGOV", "name": "iShares 0-3 Month Treasury Bond ETF", "category": "Core ETFs"},
+    {"symbol": "TLT", "name": "iShares 20+ Year Treasury Bond ETF", "category": "Core ETFs"},
+    {"symbol": "GLD", "name": "SPDR Gold Shares", "category": "Core ETFs"},
+    {"symbol": "SMH", "name": "VanEck Semiconductor ETF", "category": "Core ETFs"},
+    {"symbol": "XLK", "name": "Technology Select Sector SPDR Fund", "category": "Core ETFs"},
+    {"symbol": "XLF", "name": "Financial Select Sector SPDR Fund", "category": "Core ETFs"},
+    {"symbol": "XLE", "name": "Energy Select Sector SPDR Fund", "category": "Core ETFs"},
+    {"symbol": "XLV", "name": "Health Care Select Sector SPDR Fund", "category": "Core ETFs"},
+    # Mega-Cap Tech
+    {"symbol": "AAPL", "name": "Apple Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "MSFT", "name": "Microsoft Corp.", "category": "Mega-Cap Tech"},
+    {"symbol": "NVDA", "name": "NVIDIA Corp.", "category": "Mega-Cap Tech"},
+    {"symbol": "GOOGL", "name": "Alphabet Inc. (Class A)", "category": "Mega-Cap Tech"},
+    {"symbol": "AMZN", "name": "Amazon.com Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "META", "name": "Meta Platforms Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "TSLA", "name": "Tesla Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "AVGO", "name": "Broadcom Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "TSM", "name": "Taiwan Semiconductor Manufacturing Co.", "category": "Mega-Cap Tech"},
+    {"symbol": "AMD", "name": "Advanced Micro Devices Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "ORCL", "name": "Oracle Corp.", "category": "Mega-Cap Tech"},
+    {"symbol": "CRM", "name": "Salesforce Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "NFLX", "name": "Netflix Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "UBER", "name": "Uber Technologies Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "PLTR", "name": "Palantir Technologies Inc.", "category": "Mega-Cap Tech"},
+    {"symbol": "ADBE", "name": "Adobe Inc.", "category": "Mega-Cap Tech"},
+    # Blue Chips
+    {"symbol": "BRK-B", "name": "Berkshire Hathaway Inc. (Class B)", "category": "Blue Chips"},
+    {"symbol": "JPM", "name": "JPMorgan Chase & Co.", "category": "Blue Chips"},
+    {"symbol": "V", "name": "Visa Inc.", "category": "Blue Chips"},
+    {"symbol": "MA", "name": "Mastercard Inc.", "category": "Blue Chips"},
+    {"symbol": "COST", "name": "Costco Wholesale Corp.", "category": "Blue Chips"},
+    {"symbol": "WMT", "name": "Walmart Inc.", "category": "Blue Chips"},
+    {"symbol": "LLY", "name": "Eli Lilly and Co.", "category": "Blue Chips"},
+    {"symbol": "UNH", "name": "UnitedHealth Group Inc.", "category": "Blue Chips"},
+    {"symbol": "XOM", "name": "Exxon Mobil Corp.", "category": "Blue Chips"},
+    {"symbol": "HD", "name": "Home Depot Inc.", "category": "Blue Chips"},
+    {"symbol": "COIN", "name": "Coinbase Global Inc.", "category": "Blue Chips"},
+    {"symbol": "MSTR", "name": "MicroStrategy Inc.", "category": "Blue Chips"},
+]
+
 
 class ReportRequest(BaseModel):
     sync: bool = False
@@ -597,6 +647,69 @@ def create_app(
     def delete_chartlist(name: str) -> dict:
         deleted = chartlist_store.delete_chartlist(name)
         return {"deleted": deleted}
+
+    @app.get("/api/symbols/search")
+    def search_symbols(q: str = "") -> dict:
+        """Searchable ticker catalog for the dashboard's ticker picker.
+
+        Merges the curated `_POPULAR_SYMBOLS` list with any extra symbols already
+        cached in SQLite, then filters by `q` (case-insensitive match on symbol,
+        name, or category; exact and prefix symbol matches rank first). A query
+        that looks like a ticker but has no match yet is offered as a "Custom"
+        add-on option.
+        """
+        try:
+            with store._connect() as conn:
+                rows = conn.execute(
+                    "SELECT DISTINCT symbol FROM ohlcv_bars ORDER BY symbol"
+                ).fetchall()
+            cached_symbols = [row[0] for row in rows if row[0]]
+        except Exception:  # noqa: BLE001 - a broken cache must not break the picker
+            logger.warning("Failed to list cached symbols for /api/symbols/search")
+            cached_symbols = []
+
+        options: list[dict[str, str]] = [dict(item) for item in _POPULAR_SYMBOLS]
+        popular_syms = {item["symbol"].upper() for item in _POPULAR_SYMBOLS}
+        for sym in cached_symbols:
+            if sym.upper() not in popular_syms:
+                options.append(
+                    {
+                        "symbol": sym,
+                        "name": "Cached in database",
+                        "category": "Cached",
+                    }
+                )
+
+        query = q.strip()
+        matches = options
+        if query:
+            qu = query.upper()
+            ql = query.lower()
+
+            def _rank(item: dict[str, str]) -> int:
+                sym_u = item["symbol"].upper()
+                if sym_u == qu:
+                    return 0
+                if sym_u.startswith(qu):
+                    return 1
+                if ql in item["name"].lower() or ql in item["category"].lower():
+                    return 2
+                return -1
+
+            matches = [item for item in options if _rank(item) >= 0]
+            matches.sort(key=_rank)
+
+        if query and re.fullmatch(r"[A-Za-z][A-Za-z0-9.-]{0,9}", query):
+            candidate = query.upper()
+            if not any(item["symbol"].upper() == candidate for item in matches):
+                matches.append(
+                    {
+                        "symbol": candidate,
+                        "name": "Add custom ticker",
+                        "category": "Custom",
+                    }
+                )
+        return {"symbols": matches}
 
     return app
 

@@ -545,3 +545,37 @@ def test_get_report_content_and_validation_errors(tmp_path: Path) -> None:
     for bad in ("../secrets.txt", "..%2Fsecrets.txt"):
         resp = client.get(f"/api/reports/{bad}")
         assert resp.status_code in (400, 404)
+
+
+def test_symbols_search_returns_curated_catalog(client: TestClient) -> None:
+    """Empty query returns the curated catalog, including SPY and MSFT."""
+    resp = client.get("/api/symbols/search")
+    assert resp.status_code == 200
+    symbols = resp.json()["symbols"]
+    assert isinstance(symbols, list)
+    assert len(symbols) >= 40
+
+    by_symbol = {item["symbol"]: item for item in symbols}
+    # Curated entries are present with the expected shape.
+    assert "SPY" in by_symbol
+    assert "MSFT" in by_symbol
+    for item in symbols:
+        assert set(item) == {"symbol", "name", "category"}
+        assert item["category"] in {"Core ETFs", "Mega-Cap Tech", "Blue Chips"}
+
+
+def test_symbols_search_matches_by_name(client: TestClient) -> None:
+    """A lowercase company-name query matches NVDA (NVIDIA)."""
+    resp = client.get("/api/symbols/search", params={"q": "nvidia"})
+    assert resp.status_code == 200
+    symbols = resp.json()["symbols"]
+    assert any(item["symbol"] == "NVDA" for item in symbols)
+
+
+def test_symbols_search_offers_custom_ticker(client: TestClient) -> None:
+    """An unknown ticker-shaped query is offered as a 'Custom' add-on option."""
+    resp = client.get("/api/symbols/search", params={"q": "ZZZZ"})
+    assert resp.status_code == 200
+    symbols = resp.json()["symbols"]
+    custom = [item for item in symbols if item["category"] == "Custom"]
+    assert any(item["symbol"] == "ZZZZ" for item in custom)

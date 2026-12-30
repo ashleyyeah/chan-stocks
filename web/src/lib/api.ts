@@ -503,3 +503,16 @@ export function deleteChartList(name: string): Promise<{ deleted: boolean }> {
     { method: "DELETE" },
   );
 }
+
+// ---------- Symbol search (ticker picker catalog) ----------
+
+export interface SymbolOption {
+  symbol: string;
+  name: string;
+  category: string;
+}
+
+export function searchSymbols(q = ""): Promise<{ symbols: SymbolOption[] }> {
+  const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+  return request<{ symbols: SymbolOption[] }>(`/api/symbols/search${qs}`);
+}
