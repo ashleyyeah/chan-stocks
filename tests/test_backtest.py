@@ -157,3 +157,194 @@ def test_backtest_api_endpoint(tmp_path: Path) -> None:
     # Unknown symbol -> 404.
     missing = client.get("/api/backtest/ZZZZ")
     assert missing.status_code == 404
+
+# ---------- Incremental fast path vs legacy reference equivalence ----------
+
+
+def test_incremental_fast_path_matches_legacy_reference(v_shape_df: pd.DataFrame) -> None:
+    """The incremental Chan tracker + cached-op fast path must produce reports
+    identical to the per-prefix legacy reference path (exact zero-lookahead
+    semantics, no structural drift)."""
+    fast = run_walk_forward_backtest(v_shape_df, "TEST", step_days=10, warmup_bars=120)
+    legacy = run_walk_forward_backtest(
+        v_shape_df, "TEST", step_days=10, warmup_bars=120, _incremental=False
+    )
+    assert fast.model_dump() == legacy.model_dump()
+
+    oscillating = make_oscillating_series(n_bars=600)
+    fast = run_walk_forward_backtest(oscillating, "TEST", step_days=7, warmup_bars=150)
+    legacy = run_walk_forward_backtest(
+        oscillating, "TEST", step_days=7, warmup_bars=150, _incremental=False
+    )
+    assert fast.model_dump() == legacy.model_dump()
+
+    # Volatile random walk: frequent in-week weekly-bar revisions exercise the
+    # tracker snapshot/restore path. Smooth series never trigger it, and a
+    # version-counter rewind there once made the op caches return stale results.
+    rng = np.random.default_rng(5)
+    closes_v = 100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.03, 500)))
+    volatile = make_ohlcv_from_closes(closes_v, start="2015-01-01")
+    fast = run_walk_forward_backtest(volatile, "TEST", step_days=7, warmup_bars=150)
+    legacy = run_walk_forward_backtest(
+        volatile, "TEST", step_days=7, warmup_bars=150, _incremental=False
+    )
+    assert fast.model_dump() == legacy.model_dump()
+
+
+def test_incremental_bundles_match_legacy_on_volatile_data() -> None:
+    """Bundle-level equivalence on volatile data: every field the fast path
+    computes must equal the legacy per-prefix reference exactly. Report-level
+    equivalence is too weak — stale op-cache results can leave the equity curve
+    untouched for hundreds of evaluation points before flipping a weight."""
+    from chan_stocks.backtest.engine import _build_incremental_bundles, _compute_snapshot_bundle_legacy
+    from chan_stocks.indicators.technical import compute_macd
+
+    for seed in (5, 17):
+        rng = np.random.default_rng(seed)
+        n_bars = 500
+        closes_v = 100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.03, n_bars)))
+        df = make_ohlcv_from_closes(closes_v, start="2015-01-01")
+        prepped = df.copy()
+        prepped["macd_hist"] = compute_macd(df["close"])["macd_hist"].to_numpy(dtype=float)
+        prepped["sma_200"] = df["close"].rolling(200, min_periods=200).mean()
+
+        eval_indices = list(range(200, n_bars, 7))
+        fast_bundles = _build_incremental_bundles(
+            df, prepped, eval_indices=eval_indices, tolerances=[0.01, 0.0]
+        )
+        for idx in eval_indices:
+            for tol in (0.01, 0.0):
+                fb = fast_bundles[(idx, tol)]
+                lb = _compute_snapshot_bundle_legacy(idx, df, tol)
+                for fi in range(6):
+                    fd = fb[fi].model_dump()
+                    ld = lb[fi].model_dump()
+                    # The optimized snapshots intentionally omit heavy indicators
+                    # (rsi/cci/pmo/volume_profile/...); every field the fast path
+                    # does compute must match the reference exactly.
+                    for k, v in fd.items():
+                        if v is not None:
+                            assert v == ld.get(k), f"seed={seed} idx={idx} tol={tol} comp{fi}.{k}: {v!r} != {ld.get(k)!r}"
+
+
+def test_chan_tracker_matches_prefix_recompute(v_shape_df: pd.DataFrame) -> None:
+    """_ChanStructureTracker.query() must equal a fresh merge_klines ->
+    detect_fractals -> build_strokes run on the prefix at every sampled index."""
+    from chan_stocks.backtest.engine import _ChanStructureTracker
+    from chan_stocks.chan import build_strokes, detect_fractals, merge_klines
+    from chan_stocks.indicators.technical import compute_macd
+
+    for df in (v_shape_df, make_oscillating_series(n_bars=500)):
+        macd_hist = compute_macd(df["close"])["macd_hist"].to_numpy(dtype=float)
+        highs = df["high"].to_numpy(dtype=float)
+        lows = df["low"].to_numpy(dtype=float)
+        timestamps = [
+            ts.isoformat() if hasattr(ts, "isoformat") else str(ts) for ts in df.index
+        ]
+        tracker = _ChanStructureTracker(macd_hist.tolist())
+        sample = set(range(60, len(df), 7)) | {len(df) - 1}
+        for i in range(len(df)):
+            tracker.feed_bar(i, timestamps[i], highs[i], lows[i])
+            if i not in sample:
+                continue
+            prefix = df.iloc[: i + 1]
+            ref_merged = merge_klines(prefix)
+            ref_fractals = detect_fractals(ref_merged)
+            ref_strokes = build_strokes(ref_fractals, macd_hist[: i + 1])
+            merged_count, fractals, strokes, version = tracker.query()
+            assert merged_count == len(ref_merged), f"merged mismatch at {i}"
+            assert [f.model_dump() for f in fractals] == [
+                f.model_dump() for f in ref_fractals
+            ], f"fractals mismatch at {i}"
+            assert [s.model_dump() for s in strokes] == [
+                s.model_dump() for s in ref_strokes
+            ], f"strokes mismatch at {i}"
+            assert version >= 0
+
+
+def test_backtest_api_cache_is_latest_bar_keyed(tmp_path: Path) -> None:
+    """Repeated GET /api/backtest returns the cached report; appending a newer
+    bar changes the cache key and forces a recompute."""
+    spy_df = make_oscillating_series(n_bars=800)
+    db_path = tmp_path / "market_data.db"
+    store = MarketDataStore(db_path)
+    store.upsert_bars("SPY", "1Day", spy_df)
+    provider = FakeMarketDataProvider({"SPY": spy_df})
+    config = AppConfig()
+    config.data.db_path = db_path
+    config.reporting.output_dir = tmp_path / "reports"
+    env = EnvSettings(llm_provider="template", data_provider="yfinance")
+    app = create_app(
+        config=config, env=env, store=store, provider=provider, auto_sync=False
+    )
+    client = TestClient(app)
+
+    first = client.get("/api/backtest/SPY", params={"step": 10, "warmup": 120})
+    assert first.status_code == 200
+    second = client.get("/api/backtest/SPY", params={"step": 10, "warmup": 120})
+    assert second.status_code == 200
+    assert first.json() == second.json()  # served from the in-memory cache
+
+    # A newer latest bar must miss the cache and recompute.
+    extra = spy_df.iloc[[-1]].copy()
+    extra.index = [spy_df.index[-1] + pd.Timedelta(days=1)]
+    extra["close"] = extra["close"] * 1.05
+    store.upsert_bars("SPY", "1Day", extra)
+    third = client.get("/api/backtest/SPY", params={"step": 10, "warmup": 120})
+    assert third.status_code == 200
+    assert third.json()["end_date"] != first.json()["end_date"]
+    assert third.json() != first.json()
+
+
+def test_weekly_incremental_state_matches_reference() -> None:
+    """_WeeklyIncrementalState must equal resample_daily_to_weekly + per-prefix
+    merge/fractal/stroke/MACD recomputation on volatile random data (the regime
+    where in-week bar revisions cannot be absorbed by inclusion merging)."""
+    from chan_stocks.backtest.engine import _WeeklyIncrementalState
+    from chan_stocks.chan import build_strokes, detect_fractals, merge_klines
+    from chan_stocks.data import resample_daily_to_weekly
+    from chan_stocks.indicators.technical import compute_macd
+
+    for seed in (11, 23, 47):
+        rng = np.random.default_rng(seed)
+        n_bars = 300
+        # Volatile random walk: large daily swings force frequent weekly-bar
+        # revisions with non-trivial inclusion-merge outcomes.
+        closes = 100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.03, n_bars)))
+        df = make_ohlcv_from_closes(closes, start="2020-01-01")
+
+        wk = _WeeklyIncrementalState()
+        norm_idx = pd.to_datetime(df.index, utc=True)
+        opens = df["open"].to_numpy(dtype=float)
+        highs = df["high"].to_numpy(dtype=float)
+        lows = df["low"].to_numpy(dtype=float)
+        cl = df["close"].to_numpy(dtype=float)
+        vols = df["volume"].to_numpy(dtype=float)
+
+        for i in range(n_bars):
+            wk.advance(norm_idx[i], opens[i], highs[i], lows[i], cl[i], float(vols[i]))
+            if (i + 1) % 37 != 0:
+                continue
+            prefix = df.iloc[: i + 1]
+            ref_weekly = resample_daily_to_weekly(prefix)
+            w_df, w_snap, w_macd_arr = wk.query()
+            pd.testing.assert_frame_equal(ref_weekly, w_df, check_freq=False)
+
+            ref_merged = merge_klines(ref_weekly)
+            ref_fractals = detect_fractals(ref_merged)
+            ref_macd = compute_macd(ref_weekly["close"])["macd_hist"].to_numpy(dtype=float)
+            ref_strokes = build_strokes(ref_fractals, ref_macd)
+
+            w_merged_count, w_fractals, w_strokes, _ = wk.tracker.query()
+            assert w_merged_count == len(ref_merged), f"seed={seed} i={i} merged"
+            assert [f.model_dump() for f in w_fractals] == [
+                f.model_dump() for f in ref_fractals
+            ], f"seed={seed} i={i} fractals"
+            assert [s.model_dump() for s in w_strokes] == [
+                s.model_dump() for s in ref_strokes
+            ], f"seed={seed} i={i} strokes"
+            assert np.allclose(w_macd_arr, ref_macd, equal_nan=True, atol=1e-9)
+
+            # Latest-bar snapshot equals the reference weekly close + tail SMAs.
+            ref_close = round(float(ref_weekly["close"].iloc[-1]), 4)
+            assert w_snap.close == ref_close

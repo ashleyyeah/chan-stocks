@@ -4,6 +4,15 @@ Evaluates configurable portfolio-rule variants (textbook baseline + alternatives
 over cached daily bars using strictly causal evaluation: the decision made at an
 evaluation index `idx` is computed from `daily_df.iloc[: idx + 1]` only, and is
 then applied to the forward return between consecutive evaluation points.
+
+Performance: the hot path replaces the per-evaluation-index full indicator stack
+and Chan recomputation with (a) once-precomputed strictly causal daily columns
+(`macd_hist`, `sma_200`) and (b) an incremental Chan structure tracker that
+maintains merged bars -> fractals -> strokes in O(1) amortized time per bar
+instead of rescanning the whole prefix at every index. Strict zero look-ahead is
+preserved: every artifact at `idx` derives from bars `0..idx` only, and the
+incremental results are pinned equal to per-prefix recomputation by
+tests/test_backtest.py (see `_compute_snapshot_bundle_legacy`).
 """
 
 from __future__ import annotations
@@ -15,20 +24,36 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from chan_stocks.chan import analyze_chan_structure, evaluate_interval_nesting
+from chan_stocks.chan import (
+    MergedBar,
+    analyze_chan_structure,
+    classify_chan_signals,
+    compute_developing_stroke,
+    detect_divergences,
+    detect_zhongshus,
+    evaluate_interval_nesting,
+)
 from chan_stocks.config import PortfolioConfig
 from chan_stocks.data import resample_daily_to_weekly
 from chan_stocks.indicators import compute_all_indicators, extract_indicator_snapshot
+from chan_stocks.indicators.technical import compute_macd
 from chan_stocks.models import (
     AssetClass,
+    ChanSignal,
     ChanTimeframeAnalysis,
+    DivergenceSignal,
+    DevelopingStroke,
+    Fractal,
     IndicatorSnapshot,
     IntervalNestingResult,
     PivotLevels,
+    Stroke,
+    Zhongshu,
 )
 from chan_stocks.portfolio import compute_pivot_levels, evaluate_portfolio_rules
 
-# Snapshot extraction tuning for backtest speed (small volume profile, short window).
+# Snapshot extraction tuning for the legacy (reference) path: small volume profile,
+# short window.
 _SNAPSHOT_BINS = 12
 _SNAPSHOT_VISIBLE_BARS = 120
 
@@ -161,6 +186,13 @@ def _fmt_date(ts: object) -> str:
     return pd.Timestamp(ts).strftime("%Y-%m-%d")
 
 
+def _opt_float(val: object) -> float | None:
+    """Return None for None/NaN, else a float rounded to 4 decimals."""
+    if val is None or pd.isna(val):
+        return None
+    return round(float(val), 4)
+
+
 SnapshotBundle = tuple[
     ChanTimeframeAnalysis,  # weekly_chan
     ChanTimeframeAnalysis,  # daily_chan
@@ -171,15 +203,17 @@ SnapshotBundle = tuple[
 ]
 
 
-def _compute_snapshot_bundle(
+def _compute_snapshot_bundle_legacy(
     idx: int,
     daily_df: pd.DataFrame,
     overlap_tolerance_pct: float,
 ) -> SnapshotBundle:
-    """Compute all analysis artifacts using ONLY bars up to and including `idx`.
+    """Reference implementation: compute all artifacts from scratch on the prefix.
 
     Strict zero look-ahead: the prefix slice guarantees no future bar can leak
-    into indicators, Chan structure, interval nesting, or pivot levels.
+    into indicators, Chan structure, interval nesting, or pivot levels. This is
+    the slow path kept for inputs the incremental tracker cannot handle and as
+    the equivalence oracle in tests.
     """
     prefix = daily_df.iloc[: idx + 1]
     weekly = resample_daily_to_weekly(prefix)
@@ -214,6 +248,687 @@ def _compute_snapshot_bundle(
     nesting = evaluate_interval_nesting(weekly_chan, daily_chan, weekly_snap, daily_snap)
     pivots = compute_pivot_levels(weekly_chan, daily_chan, daily_snap)
     return weekly_chan, daily_chan, weekly_snap, daily_snap, nesting, pivots
+
+
+# ---------------------------------------------------------------------------
+# Incremental Chan structure tracking (hot path)
+# ---------------------------------------------------------------------------
+
+
+def _ema_step(state: tuple[int, float | None], alpha: float, min_periods: int, x: float) -> tuple[tuple[int, float | None], float]:
+    """One step of `ewm(span=..., adjust=False, min_periods=...)` recursion.
+
+    Returns the updated state and the output value (NaN until `min_periods`
+    valid observations). NaN inputs leave the state untouched, matching pandas
+    ewm behavior on missing values. Verified equal to
+    `chan_stocks.indicators.technical.compute_macd` within float assoc noise
+    (<< the 6-decimal rounding used by stroke metrics).
+    """
+    count, prev = state
+    if np.isnan(x):
+        return state, math.nan
+    count += 1
+    value = x if prev is None else prev + alpha * (x - prev)
+    return (count, value), (value if count >= min_periods else math.nan)
+
+
+class _ChanStructureTracker:
+    """Incremental equivalent of merge_klines -> detect_fractals -> build_strokes.
+
+    Merged-bar inclusion merging, fractal confirmation, and stroke-pivot
+    construction all evolve strictly left-to-right, and a merged bar can only
+    mutate while it is the last element — once a newer merged bar exists it is
+    frozen forever. The tracker therefore maintains the three stages in O(1)
+    amortized time per fed bar instead of rescanning the whole prefix at every
+    walk-forward evaluation index, while producing structures identical to
+    per-prefix recomputation (pinned by tests/test_backtest.py).
+
+    Invariants maintained across `feed_bar` calls:
+      * `merged` mirrors `merge_klines(df[:t+1])` exactly.
+      * `stable_fractals` holds fractal verdicts at merged positions whose
+        three neighbors are frozen (never re-derived); `provisional` is the
+        verdict at the highest checkable position, which may flip while the
+        last merged bar can still mutate.
+      * `pivots` / `strokes` mirror `build_strokes(stable_fractals + provisional)`;
+        `_backup_pivots` / `_backup_strokes` hold the state before the current
+        provisional verdict so a flip can roll back and re-apply in O(1).
+      * `version` bumps on every structural change; equal versions guarantee
+        identical stroke lists, which keys the pure-function op caches.
+
+    `macd_hist` is a growable list indexed by raw bar position (the weekly
+    driver replaces its last entry as the current week evolves); stroke MACD
+    metrics read it through the same clamp/NaN-filter as the reference engine.
+    """
+
+    def __init__(self, macd_hist: list[float], min_merged_gap: int = 4) -> None:
+        self.macd_hist = macd_hist
+        self.min_merged_gap = min_merged_gap
+        self.merged: list[MergedBar] = []
+        self.direction = 1  # +1 up, -1 down (merge_klines state)
+        self.stable_fractals: list[Fractal] = []
+        self.provisional: Fractal | None = None
+        self.pivots: list[Fractal] = []
+        self._backup_pivots: list[Fractal] = []
+        self._backup_strokes: list[Stroke] = []
+        self.strokes: list[Stroke] = []
+        self.version = 0
+        # Highest version ever assigned. Versions are unique per structural
+        # epoch: restore() must never hand out a number that previously keyed
+        # a different stroke structure, or the pure-function op caches would
+        # return stale results after a weekly-bar revision rewinds state.
+        self._max_version = 0
+
+    def _bump_version(self) -> None:
+        self.version = self._max_version + 1
+        self._max_version = self.version
+
+    # -- merge stage (verbatim merge_klines inner loop) ---------------------
+    def feed_bar(self, raw_index: int, timestamp: str, high: float, low: float) -> None:
+        h = float(high)
+        l = float(low)
+        if not self.merged:
+            self.merged.append(
+                MergedBar(merged_index=0, raw_index=raw_index, timestamp=timestamp, high=h, low=l)
+            )
+            appended = True
+        else:
+            prev = self.merged[-1]
+            prev_contains_curr = prev.high >= h and prev.low <= l
+            curr_contains_prev = h >= prev.high and l <= prev.low
+            if prev_contains_curr or curr_contains_prev:
+                if self.direction >= 0:
+                    new_high = max(prev.high, h)
+                    new_low = max(prev.low, l)
+                    if h >= prev.high:
+                        prev.raw_index = raw_index
+                        prev.timestamp = timestamp
+                else:
+                    new_high = min(prev.high, h)
+                    new_low = min(prev.low, l)
+                    if l <= prev.low:
+                        prev.raw_index = raw_index
+                        prev.timestamp = timestamp
+                prev.high = new_high
+                prev.low = new_low
+                appended = False
+            else:
+                if h > prev.high and l > prev.low:
+                    self.direction = 1
+                elif h < prev.high and l < prev.low:
+                    self.direction = -1
+                self.merged.append(
+                    MergedBar(
+                        merged_index=len(self.merged),
+                        raw_index=raw_index,
+                        timestamp=timestamp,
+                        high=h,
+                        low=l,
+                    )
+                )
+                appended = True
+        self._update_fractals(appended)
+
+        if not appended:
+            # Revised (non-append) merge bar: MACD values inside its raw range
+            # may have changed (weekly provisional bars get re-stamped as daily
+            # bars arrive), which would make the covering stroke's macd metrics
+            # stale. Only the latest stroke can reach the newest raw index.
+            if (
+                self.strokes
+                and len(self.pivots) >= 2
+                and self.strokes[-1].end_raw_index >= raw_index
+            ):
+                old_stroke = self.strokes[-1]
+                self.strokes[-1] = self._make_stroke(
+                    self.pivots[-2], self.pivots[-1], len(self.strokes) - 1
+                )
+                if self.strokes[-1].model_dump() != old_stroke.model_dump():
+                    self._bump_version()
+
+    # -- fractal stage (verbatim detect_fractals conditions) ----------------
+    def _fractal_at(self, i: int) -> Fractal | None:
+        left, mid, right = self.merged[i - 1], self.merged[i], self.merged[i + 1]
+        if mid.high > left.high and mid.high > right.high and mid.low > left.low and mid.low > right.low:
+            return Fractal(
+                kind="top",
+                merged_index=mid.merged_index,
+                raw_index=mid.raw_index,
+                timestamp=mid.timestamp,
+                price=round(mid.high, 4),
+                high=round(mid.high, 4),
+                low=round(mid.low, 4),
+            )
+        if mid.low < left.low and mid.low < right.low and mid.high < left.high and mid.high < right.high:
+            return Fractal(
+                kind="bottom",
+                merged_index=mid.merged_index,
+                raw_index=mid.raw_index,
+                timestamp=mid.timestamp,
+                price=round(mid.low, 4),
+                high=round(mid.high, 4),
+                low=round(mid.low, 4),
+            )
+        return None
+
+    def _update_fractals(self, appended: bool) -> None:
+        length = len(self.merged)
+        if length < 3:
+            self.provisional = None
+            return
+        if appended:
+            # Rollback baseline = canonical state with every non-provisional
+            # fractal consumed (the old provisional just became stable with
+            # identical values, so the canonical state is already correct).
+            self._backup_pivots = list(self.pivots)
+            self._backup_strokes = list(self.strokes)
+            if self.provisional is not None:
+                self.stable_fractals.append(self.provisional)
+            self.provisional = self._fractal_at(length - 2)
+        else:
+            # Last merged bar mutated: the provisional verdict may flip. If it
+            # did not, nothing downstream changes and no rollback is needed.
+            new_prov = self._fractal_at(length - 2)
+            if new_prov == self.provisional:
+                return
+            old_pivots = self.pivots
+            old_version = self.version
+            self.pivots = list(self._backup_pivots)
+            self.strokes = list(self._backup_strokes)
+            self._bump_version()
+            self.provisional = new_prov
+            if new_prov is not None:
+                self._apply_fractal(self.provisional)
+            # A rollback + single re-apply can only differ from the pre-flip
+            # state in pivot-list length and/or its last element. If they match,
+            # nothing structural changed: keep the old version so the pure
+            # function op caches stay valid.
+            if len(self.pivots) == len(old_pivots) and (
+                not self.pivots or self.pivots[-1] == old_pivots[-1]
+            ):
+                self.version = old_version
+            return
+        if self.provisional is not None:
+            self._apply_fractal(self.provisional)
+
+    # -- stroke stage (verbatim build_strokes pivot logic) ------------------
+    def _apply_fractal(self, f: Fractal) -> None:
+        if not self.pivots:
+            self.pivots.append(f)
+            self._bump_version()
+            return
+        last = self.pivots[-1]
+        if f.kind == last.kind:
+            # Extend to a more extreme same-side fractal.
+            if (f.kind == "top" and f.high >= last.high) or (f.kind == "bottom" and f.low <= last.low):
+                self.pivots[-1] = f
+                self._bump_version()
+                if self.strokes:
+                    self.strokes[-1] = self._make_stroke(self.pivots[-2], f, len(self.strokes) - 1)
+            return
+        # Opposite-side fractal: check strict spacing & price validity.
+        if f.merged_index - last.merged_index < self.min_merged_gap:
+            return
+        if (last.kind == "bottom" and f.kind == "top" and f.high > last.high and f.low > last.low) or (
+            last.kind == "top" and f.kind == "bottom" and f.low < last.low and f.high < last.high
+        ):
+            self.pivots.append(f)
+            self._bump_version()
+            self.strokes.append(self._make_stroke(last, f, len(self.strokes)))
+
+    def _make_stroke(self, p0: Fractal, p1: Fractal, index: int) -> Stroke:
+        direction = "up" if p0.kind == "bottom" else "down"
+        area, peak = self._stroke_metrics(p0.raw_index, p1.raw_index, direction)
+        return Stroke(
+            index=index,
+            direction=direction,
+            start_timestamp=p0.timestamp,
+            end_timestamp=p1.timestamp,
+            start_raw_index=p0.raw_index,
+            end_raw_index=p1.raw_index,
+            start_price=p0.price,
+            end_price=p1.price,
+            high=round(max(p0.price, p1.price), 4),
+            low=round(min(p0.price, p1.price), 4),
+            macd_area=area,
+            macd_peak=peak,
+        )
+
+    def _stroke_metrics(self, start_raw: int, end_raw: int, direction: str) -> tuple[float, float]:
+        """Same clamp/NaN-filter/rounding as chan.engine._stroke_macd_metrics."""
+        arr = self.macd_hist
+        lo = max(0, min(start_raw, end_raw))
+        hi = min(len(arr) - 1, max(start_raw, end_raw))
+        if hi < lo:
+            return 0.0, 0.0
+        segment = np.asarray(arr[lo : hi + 1], dtype=float)
+        segment = segment[~np.isnan(segment)]
+        if segment.size == 0:
+            return 0.0, 0.0
+        if direction == "up":
+            pos = np.clip(segment, 0.0, None)
+            return round(float(np.sum(pos)), 6), round(float(np.max(pos)), 6)
+        neg = np.clip(-segment, 0.0, None)
+        return round(float(np.sum(neg)), 6), round(float(np.max(neg)), 6)
+
+    # -- queries / snapshots --------------------------------------------------
+    def query(self) -> tuple[int, list[Fractal], list[Stroke], int]:
+        """Current (merged_count, fractals, strokes, version), equal to what a
+        fresh merge_klines/detect_fractals/build_strokes run on the fed bars
+        would produce."""
+        fractals = list(self.stable_fractals)
+        if self.provisional is not None:
+            fractals.append(self.provisional)
+        return len(self.merged), fractals, list(self.strokes), self.version
+
+    def snapshot(self) -> dict:
+        """Copy of the mutable state (for weekly last-bar replacement rollbacks).
+
+        Only the last merged bar can mutate after this point, so only it is
+        deep-copied; Fractal/Stroke objects are never mutated in place.
+        """
+        merged_copy = list(self.merged)
+        if merged_copy:
+            last = merged_copy[-1]
+            merged_copy[-1] = MergedBar(
+                merged_index=last.merged_index,
+                raw_index=last.raw_index,
+                timestamp=last.timestamp,
+                high=last.high,
+                low=last.low,
+            )
+        return {
+            "merged": merged_copy,
+            "direction": self.direction,
+            "stable_fractals": list(self.stable_fractals),
+            "provisional": self.provisional,
+            "pivots": list(self.pivots),
+            "backup_pivots": list(self._backup_pivots),
+            "backup_strokes": list(self._backup_strokes),
+            "strokes": list(self.strokes),
+            "version": self.version,
+        }
+
+    def restore(self, snap: dict) -> None:
+        merged = list(snap["merged"])
+        if merged:
+            # Re-copy the last bar: live feeds mutate it in place, which would
+            # otherwise corrupt the shared snapshot object for later revisions.
+            last = merged[-1]
+            merged[-1] = MergedBar(
+                merged_index=last.merged_index,
+                raw_index=last.raw_index,
+                timestamp=last.timestamp,
+                high=last.high,
+                low=last.low,
+            )
+        self.merged = merged
+        self.direction = snap["direction"]
+        self.stable_fractals = list(snap["stable_fractals"])
+        self.provisional = snap["provisional"]
+        self.pivots = list(snap["pivots"])
+        self._backup_pivots = list(snap["backup_pivots"])
+        self._backup_strokes = list(snap["backup_strokes"])
+        self.strokes = list(snap["strokes"])
+        self.version = snap["version"]
+
+
+class _WeeklyIncrementalState:
+    """Incrementally resamples normalized daily bars to W-FRI weekly bars and
+    maintains an incremental Chan tracker + MACD histogram over them.
+
+    `advance()` consumes one normalized daily bar per call. The current (in
+    progress) weekly bar mutates as the week progresses; because a replacement
+    of the last input bar can retroactively change merge decisions, the tracker
+    state from before the provisional bar was fed is snapshotted at each week
+    boundary and restored before re-feeding a revised bar. Weekly MACD uses the
+    same strictly causal EMA recursion as `compute_macd` with saved
+    pre-bar states for last-bar replacement (verified equal to compute_macd).
+
+    Equivalence to `resample_daily_to_weekly(prefix)` + per-prefix indicator
+    recomputation is pinned by tests/test_backtest.py.
+    """
+
+    _A12 = 2.0 / 13.0
+    _A26 = 2.0 / 27.0
+    _A9 = 2.0 / 10.0
+
+    def __init__(self) -> None:
+        # Parallel weekly-bar columns (W-FRI week_end key + OHLCV); the last row
+        # mutates while the current week is in progress.
+        self._keys: list[pd.Timestamp] = []
+        self._o: list[float] = []
+        self._h: list[float] = []
+        self._l: list[float] = []
+        self._c: list[float] = []
+        self._v: list[float] = []
+        self._w_index: pd.DatetimeIndex | None = None
+        self.macd: list[float] = []  # macd_hist per weekly bar; last entry mutates in-week
+        self.tracker = _ChanStructureTracker(self.macd)
+        self._cur_key: pd.Timestamp | None = None
+        self._s12: tuple[int, float | None] = (0, None)
+        self._s26: tuple[int, float | None] = (0, None)
+        self._s9: tuple[int, float | None] = (0, None)
+        # EMA states as of before the current provisional weekly bar was fed.
+        self._saved_ema: tuple[tuple[int, float | None], tuple[int, float | None], tuple[int, float | None]] = (
+            (0, None),
+            (0, None),
+            (0, None),
+        )
+        self._tracker_snapshot: dict | None = None
+
+    def advance(self, ts_utc: pd.Timestamp, open_: float, high: float, low: float, close: float, volume: float) -> None:
+        key = ts_utc.normalize() + pd.Timedelta(days=(4 - ts_utc.weekday()) % 7)
+        if self._cur_key is None or key != self._cur_key:
+            # Week boundary: the previous weekly bar is now final; snapshot the
+            # tracker state that precedes the new provisional bar.
+            self._cur_key = key
+            self._keys.append(key)
+            self._o.append(float(open_))
+            self._h.append(float(high))
+            self._l.append(float(low))
+            self._c.append(float(close))
+            self._v.append(float(volume))
+            self._w_index = pd.DatetimeIndex(self._keys, name="timestamp")
+            # Snapshot BEFORE feeding the new provisional bar: revisions of this
+            # bar must restore this baseline and re-feed exactly once.
+            self._tracker_snapshot = self.tracker.snapshot()
+            self._feed_weekly_bar(append=True)
+        else:
+            # Same week: revise the current weekly bar (W-FRI first/max/min/last/sum).
+            self._h[-1] = max(self._h[-1], float(high))
+            self._l[-1] = min(self._l[-1], float(low))
+            self._c[-1] = float(close)
+            self._v[-1] += float(volume)
+            self.tracker.restore(self._tracker_snapshot)
+            self._feed_weekly_bar(append=False)
+
+    def _feed_weekly_bar(self, append: bool) -> None:
+        h = self._h[-1]
+        l = self._l[-1]
+        c = self._c[-1]
+        if append:
+            self._saved_ema = (self._s12, self._s26, self._s9)
+            self.macd.append(math.nan)
+        else:
+            # Restore states as of before this (provisional) bar, then re-step.
+            self._s12, self._s26, self._s9 = self._saved_ema
+        self._s12, e12 = _ema_step(self._s12, self._A12, 26, c)
+        self._s26, e26 = _ema_step(self._s26, self._A26, 26, c)
+        macd_val = math.nan if (math.isnan(e12) or math.isnan(e26)) else e12 - e26
+        self._s9, sig = _ema_step(self._s9, self._A9, 9, macd_val)
+        hist_val = math.nan if (math.isnan(macd_val) or math.isnan(sig)) else macd_val - sig
+        idx = len(self.macd) - 1
+        self.macd[idx] = hist_val
+
+        raw_index = idx
+        ts = self._keys[-1]
+        timestamp = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+        self.tracker.feed_bar(raw_index, timestamp, h, l)
+
+    def query(self) -> tuple[pd.DataFrame | None, IndicatorSnapshot | None, np.ndarray]:
+        """Current weekly bars DataFrame, latest-bar snapshot, and MACD array."""
+        if not self._keys:
+            return None, None, np.asarray([], dtype=float)
+        w_df = pd.DataFrame(
+            {
+                "open": np.asarray(self._o, dtype=float),
+                "high": np.asarray(self._h, dtype=float),
+                "low": np.asarray(self._l, dtype=float),
+                "close": np.asarray(self._c, dtype=float),
+                "volume": np.asarray(self._v, dtype=float),
+            },
+            index=self._w_index,
+        )
+        closes = np.asarray(self._c, dtype=float)
+        last_ts = self._keys[-1]
+        snap = IndicatorSnapshot(
+            timestamp=last_ts.isoformat() if hasattr(last_ts, "isoformat") else str(last_ts),
+            close=round(float(closes[-1]), 4),
+            sma_50=_opt_float(closes[-50:].mean()) if len(closes) >= 50 else None,
+            sma_120=_opt_float(closes[-120:].mean()) if len(closes) >= 120 else None,
+            sma_200=_opt_float(closes[-200:].mean()) if len(closes) >= 200 else None,
+        )
+        return w_df, snap, np.asarray(self.macd, dtype=float)
+
+
+def _combine_divergences(
+    divergences: list[DivergenceSignal],
+    strict_divergences: list[DivergenceSignal],
+) -> list[DivergenceSignal]:
+    """Merge tolerance-based and strict (0.0%) divergence sets (verbatim from
+    analyze_chan_structure's overlap_tolerance_pct > 0 branch)."""
+    all_divs = [*divergences, *strict_divergences]
+    combined: dict[tuple[str, int], DivergenceSignal] = {}
+    for d in all_divs:
+        key = (d.kind, d.entering_stroke_index)
+        prev = combined.get(key)
+        if prev is None:
+            combined[key] = d
+        elif (d.kind == "top_divergence" and d.price > prev.price) or (
+            d.kind == "bottom_divergence" and d.price < prev.price
+        ):
+            combined[key] = d
+    return sorted(combined.values(), key=lambda d: d.leaving_stroke_index)
+
+
+def _chan_analysis_from_parts(
+    timeframe: str,
+    df: pd.DataFrame,
+    merged_count: int,
+    fractals: list[Fractal],
+    strokes: list[Stroke],
+    zhongshus: list[Zhongshu],
+    divergences: list[DivergenceSignal],
+    signals: list[ChanSignal],
+    developing_stroke: DevelopingStroke | None,
+) -> ChanTimeframeAnalysis:
+    """Assemble the analysis object exactly as analyze_chan_structure does from
+    precomputed structure parts (verbatim tail of analyze_chan_structure)."""
+    active_zs = zhongshus[-1] if zhongshus else None
+    latest_close = float(df["close"].iloc[-1])
+
+    price_vs_zs: str = "no_zs"
+    if active_zs is not None:
+        if latest_close > active_zs.zg:
+            price_vs_zs = "above_zg"
+        elif latest_close < active_zs.zd:
+            price_vs_zs = "below_zd"
+        else:
+            price_vs_zs = "inside_zs"
+
+    latest_signal = signals[-1] if signals else None
+
+    # Determine structural trend state.
+    trend_state = "zhongshu_chop"
+    if latest_signal is not None and latest_signal.signal_type == "sell_3" and price_vs_zs == "below_zd":
+        trend_state = "downtrend"
+    elif latest_signal is not None and latest_signal.signal_type == "buy_3" and price_vs_zs == "above_zg":
+        trend_state = "uptrend"
+    elif price_vs_zs == "above_zg":
+        trend_state = "uptrend"
+    elif price_vs_zs == "below_zd":
+        trend_state = "downtrend"
+    elif active_zs is None and len(strokes) >= 2:
+        if strokes[-1].end_price > strokes[0].start_price and strokes[-1].direction == "up":
+            trend_state = "uptrend"
+        elif strokes[-1].end_price < strokes[0].start_price and strokes[-1].direction == "down":
+            trend_state = "downtrend"
+
+    return ChanTimeframeAnalysis(
+        timeframe=timeframe,  # type: ignore[arg-type]
+        merged_bar_count=merged_count,
+        fractal_count=len(fractals),
+        stroke_count=len(strokes),
+        latest_fractal=fractals[-1] if fractals else None,
+        latest_stroke=strokes[-1] if strokes else None,
+        active_zhongshu=active_zs,
+        recent_zhongshus=zhongshus[-3:],
+        divergences=divergences[-5:],
+        signals=signals[-8:],
+        latest_signal=latest_signal,
+        trend_state=trend_state,
+        price_vs_zhongshu=price_vs_zs,  # type: ignore[arg-type]
+        strokes=strokes[-12:],
+        developing_stroke=developing_stroke,
+    )
+
+
+def _build_incremental_bundles(
+    daily_df: pd.DataFrame,
+    daily_prepped: pd.DataFrame,
+    eval_indices: list[int],
+    tolerances: list[float],
+) -> dict[tuple[int, float], SnapshotBundle]:
+    """Single forward pass producing every (idx, tolerance) analysis bundle.
+
+    Level 1 (per idx, shared across ALL tolerances): incremental structure
+    queries + daily/weekly snapshots. Level 2: the returned cache keyed by
+    (idx, overlap_tolerance_pct). Zhongshu/divergence/signal results are pure
+    functions of (stroke structure, tolerance) and cached by tracker version,
+    so evaluation steps that add no new stroke skip them entirely; the strict
+    (0.0%) Zhongshu/divergence pass inside a tolerance>0 bundle is shared with
+    the 0.0% bundle for the same version.
+
+    Strict zero look-ahead: every artifact derives from bars 0..idx only — the
+    trackers are fed left-to-right and queried at the evaluation index, and the
+    precomputed daily columns are strictly causal.
+    """
+    eval_set = set(eval_indices)
+
+    closes = daily_df["close"].to_numpy(dtype=float)
+    opens = daily_df["open"].to_numpy(dtype=float)
+    highs = daily_df["high"].to_numpy(dtype=float)
+    lows = daily_df["low"].to_numpy(dtype=float)
+    volumes_raw = daily_df["volume"].to_numpy(dtype=float)
+    sma200 = daily_prepped["sma_200"].to_numpy(dtype=float)
+    daily_macd_arr = daily_prepped["macd_hist"].to_numpy(dtype=float)
+
+    # Weekly bin keys from the UTC-normalized index (matches resample('W-FRI'));
+    # the caller guarantees sorted/unique/OHLC-complete input, so normalization
+    # cannot drop or reorder rows and stays aligned with the raw daily index.
+    norm_idx = pd.to_datetime(daily_df.index, utc=True)
+    raw_index = list(daily_df.index)
+
+    daily_tracker = _ChanStructureTracker(daily_macd_arr.tolist())
+    weekly = _WeeklyIncrementalState()
+
+    # Pure-function op caches keyed by (structure version, tolerance).
+    daily_zs: dict[tuple[int, float], list[Zhongshu]] = {}
+    daily_divs: dict[tuple[int, float], list[DivergenceSignal]] = {}
+    daily_sigs: dict[tuple[int, float], list[ChanSignal]] = {}
+    weekly_zs: dict[tuple[int, float], list[Zhongshu]] = {}
+    weekly_divs: dict[tuple[int, float], list[DivergenceSignal]] = {}
+    weekly_sigs: dict[tuple[int, float], list[ChanSignal]] = {}
+
+    def _chan_for(
+        timeframe: str,
+        df: pd.DataFrame,
+        merged_count: int,
+        fractals: list[Fractal],
+        strokes: list[Stroke],
+        version: int,
+        macd_arr: np.ndarray,
+        zs_c: dict[tuple[int, float], list[Zhongshu]],
+        divs_c: dict[tuple[int, float], list[DivergenceSignal]],
+        sig_c: dict[tuple[int, float], list[ChanSignal]],
+        tol: float,
+        developing: DevelopingStroke | None,
+    ) -> ChanTimeframeAnalysis:
+        key = (version, tol)
+        if key not in zs_c:
+            zs_c[key] = detect_zhongshus(
+                strokes, overlap_tolerance_pct=tol, merge_overlapping=False, max_extension_strokes=9
+            )
+        if key not in divs_c:
+            divs_c[key] = detect_divergences(strokes, zs_c[key])
+        if tol > 0:
+            strict_key = (version, 0.0)
+            if strict_key not in zs_c:
+                zs_c[strict_key] = detect_zhongshus(
+                    strokes, overlap_tolerance_pct=0.0, merge_overlapping=False, max_extension_strokes=9
+                )
+            if strict_key not in divs_c:
+                divs_c[strict_key] = detect_divergences(strokes, zs_c[strict_key])
+            divergences = _combine_divergences(divs_c[key], divs_c[strict_key])
+        else:
+            divergences = divs_c[key]
+        if key not in sig_c:
+            sig_c[key] = classify_chan_signals(
+                strokes, zs_c[key], divergences, overlap_tolerance_pct=tol
+            )
+        return _chan_analysis_from_parts(
+            timeframe, df, merged_count, fractals, strokes, zs_c[key], divergences, sig_c[key], developing
+        )
+
+    bundles: dict[tuple[int, float], SnapshotBundle] = {}
+
+    for idx in range(len(daily_df)):
+        ts_raw = raw_index[idx]
+        daily_tracker.feed_bar(
+            idx,
+            ts_raw.isoformat() if hasattr(ts_raw, "isoformat") else str(ts_raw),
+            highs[idx],
+            lows[idx],
+        )
+        vol = volumes_raw[idx]
+        weekly.advance(
+            norm_idx[idx],
+            opens[idx],
+            highs[idx],
+            lows[idx],
+            closes[idx],
+            0.0 if math.isnan(vol) else float(vol),
+        )
+
+        if idx not in eval_set:
+            continue
+
+        # --- Level 1: per-index artifacts shared across all tolerances ---
+        daily_snap = IndicatorSnapshot(
+            timestamp=ts_raw.isoformat() if hasattr(ts_raw, "isoformat") else str(ts_raw),
+            close=round(float(closes[idx]), 4),
+            sma_200=_opt_float(sma200[idx]),
+        )
+        w_df, weekly_snap, weekly_macd_arr = weekly.query()
+        daily_merged, daily_fractals, daily_strokes, daily_version = daily_tracker.query()
+        daily_prefix = daily_prepped.iloc[: idx + 1]
+
+        # Level-1 artifacts shared across all tolerances: structure queries and
+        # the tolerance-independent developing strokes.
+        if w_df is not None and weekly_snap is not None:
+            w_merged, w_fractals, w_strokes, w_version = weekly.tracker.query()
+            w_developing = compute_developing_stroke(w_df, w_strokes, weekly_macd_arr)
+        else:
+            w_merged, w_fractals, w_strokes = [], [], []
+            w_version = 0
+            w_developing = None
+
+        daily_developing = compute_developing_stroke(
+            daily_prefix, daily_strokes, daily_macd_arr
+        )
+
+        for tol in tolerances:
+            if w_df is None or weekly_snap is None:
+                # Degenerate warmup with no full weekly bar yet: neutral fallback.
+                weekly_chan = ChanTimeframeAnalysis(
+                    timeframe="1Week", merged_bar_count=0, fractal_count=0, stroke_count=0
+                )
+                w_snap = IndicatorSnapshot(timestamp=daily_snap.timestamp, close=daily_snap.close)
+            else:
+                weekly_chan = _chan_for(
+                    "1Week", w_df, w_merged, w_fractals, w_strokes, w_version,
+                    weekly_macd_arr, weekly_zs, weekly_divs, weekly_sigs, tol, w_developing,
+                )
+                w_snap = weekly_snap
+            daily_chan = _chan_for(
+                "1Day", daily_prefix, daily_merged, daily_fractals, daily_strokes, daily_version,
+                daily_macd_arr, daily_zs, daily_divs, daily_sigs, tol, daily_developing,
+            )
+            nesting = evaluate_interval_nesting(weekly_chan, daily_chan, w_snap, daily_snap)
+            pivots = compute_pivot_levels(weekly_chan, daily_chan, daily_snap)
+            bundles[(idx, tol)] = (weekly_chan, daily_chan, w_snap, daily_snap, nesting, pivots)
+
+    return bundles
 
 
 def _decide_variant_weight(
@@ -286,6 +1001,7 @@ def run_walk_forward_backtest(
     warmup_bars: int = 260,
     initial_capital: float = 100_000.0,
     sgov_annual_yield: float = 0.04,
+    _incremental: bool = True,
 ) -> BacktestReport:
     """Walk-forward backtest of portfolio-rule variants with strict zero look-ahead.
 
@@ -293,6 +1009,9 @@ def run_walk_forward_backtest(
     (always including the final bar). At each index, analysis runs on the prefix
     slice only; the decision made at `idx_prev` is applied to the forward return
     into `idx_curr`, with cash accruing the SGOV yield prorated by calendar days.
+
+    `_incremental=False` forces the legacy per-prefix reference path (used by
+    tests to pin incremental/fast-path equivalence).
     """
     if daily_df is None or daily_df.empty:
         raise ValueError("daily_df must be a non-empty DataFrame of daily bars.")
@@ -314,15 +1033,42 @@ def run_walk_forward_backtest(
     timestamps = daily_df.index
 
     needs_analysis = any(v.strategy_mode != "buy_and_hold" for v in variants)
-    # Cache analysis artifacts per (idx, overlap_tolerance_pct) so variants that
-    # share a tolerance never recompute indicators / Chan structure for an index.
-    cache: dict[tuple[int, float], SnapshotBundle] = {}
+
+    # Precompute the strictly causal daily columns ONCE: EMA MACD and rolling SMA
+    # depend only on bars 0..i, so slicing this column per prefix is numerically
+    # identical to recomputing per prefix.
+    daily_prepped = daily_df.copy()
+    daily_prepped["macd_hist"] = compute_macd(daily_prepped["close"])["macd_hist"]
+    daily_prepped["sma_200"] = daily_prepped["close"].rolling(
+        window=200, min_periods=200
+    ).mean()
+
+    # The incremental fast path needs sorted, unique, OHLC-complete input so the
+    # weekly resample and Chan merges can be maintained incrementally; anything
+    # else falls back to the exact legacy per-prefix path.
+    incremental_ok = bool(
+        _incremental
+        and needs_analysis
+        and daily_df.index.is_monotonic_increasing
+        and daily_df.index.is_unique
+        and not daily_df[["open", "high", "low", "close"]].isna().any().any()
+    )
+
+    bundles: dict[tuple[int, float], SnapshotBundle] = {}
+    legacy_cache: dict[tuple[int, float], SnapshotBundle] = {}
+    if incremental_ok:
+        tolerances = sorted(
+            {v.overlap_tolerance_pct for v in variants if v.strategy_mode != "buy_and_hold"}
+        )
+        bundles = _build_incremental_bundles(daily_df, daily_prepped, eval_indices, tolerances)
 
     def _bundle(idx: int, tol: float) -> SnapshotBundle:
         key = (idx, tol)
-        if key not in cache:
-            cache[key] = _compute_snapshot_bundle(idx, daily_df, tol)
-        return cache[key]
+        if key in bundles:
+            return bundles[key]
+        if key not in legacy_cache:
+            legacy_cache[key] = _compute_snapshot_bundle_legacy(idx, daily_df, tol)
+        return legacy_cache[key]
 
     results: list[BacktestVariantResult] = []
 

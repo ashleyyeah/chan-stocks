@@ -221,6 +221,13 @@ def create_app(
     # so panning past the earliest cached bar doesn't spin on provider errors.
     _backfill_exhausted: set[tuple[str, str]] = set()
 
+    # Latest-bar-keyed in-memory cache for walk-forward backtests: a repeat
+    # request with identical params and no newer cached bar returns instantly.
+    # Bounded FIFO (dict insertion order): evict the oldest entry when full.
+    _backtest_cache: dict[tuple[str, int, int, float, str], dict] = {}
+    _backtest_cache_lock = threading.Lock()
+    _BACKTEST_CACHE_MAX_ENTRIES = 64
+
     def _ensure_synced(
         symbol: str,
         source_tf: Timeframe,
@@ -538,6 +545,20 @@ def create_app(
                     f"+ step ({step}), got {len(daily_df)}."
                 ),
             )
+        # Cache key includes the latest bar timestamp: any new session's bar
+        # (or param change) naturally misses and recomputes.
+        cache_key = (
+            sym,
+            step,
+            warmup,
+            round(sgov_yield, 6),
+            daily_df.index[-1].isoformat(),
+        )
+        with _backtest_cache_lock:
+            cached = _backtest_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         report = run_walk_forward_backtest(
             daily_df,
             sym,
@@ -545,7 +566,13 @@ def create_app(
             warmup_bars=warmup,
             sgov_annual_yield=sgov_yield,
         )
-        return report.model_dump()
+        result = report.model_dump()
+        with _backtest_cache_lock:
+            if len(_backtest_cache) >= _BACKTEST_CACHE_MAX_ENTRIES:
+                oldest_key = next(iter(_backtest_cache))
+                del _backtest_cache[oldest_key]
+            _backtest_cache[cache_key] = result
+        return result
 
     @app.post("/api/sync/{symbol}")
     def sync_symbol(symbol: str) -> dict:
