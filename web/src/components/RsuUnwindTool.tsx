@@ -173,8 +173,12 @@ export default function RsuUnwindTool() {
       {/* ================= privacy bar + ticker ================= */}
       <div className="card" style={{ padding: "10px 14px" }}>
         <div className="row" style={{ gap: 10 }}>
-          <span className="badge neutral" style={{ whiteSpace: "nowrap" }}>
-            Local-Only · Stored on this device — never sent to the server or any AI
+          <span
+            className="muted"
+            style={{ fontSize: 12, whiteSpace: "nowrap" }}
+            title="Lots stay in your browser's local storage and are never uploaded."
+          >
+            Saved locally
           </span>
 
           <span className="header-spacer" />
