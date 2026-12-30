@@ -1396,26 +1396,35 @@ export default function MultiPaneChart({
         <div
           style={{
             marginTop: 10,
-            padding: "9px 12px",
+            padding: "12px 14px",
             background: "var(--bg-sub)",
             border: "1px solid var(--line)",
-            borderRadius: 9,
-            fontSize: 11,
+            borderRadius: 10,
+            fontSize: 11.5,
             lineHeight: 1.45,
-            display: "flex",
-            flexDirection: "column",
-            gap: 6,
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+            gap: "12px 18px",
+            alignItems: "start",
           }}
         >
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 12px" }}>
-            {CHAN_LEGEND_SIGNALS.map((item) => (
-              <span
+          {/* Column 1: Buy Signals */}
+          <div className="stack" style={{ gap: 5 }}>
+            <div
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                textTransform: "uppercase",
+                letterSpacing: "0.04em",
+                color: "var(--fg-2)",
+              }}
+            >
+              Buy Signals
+            </div>
+            {CHAN_LEGEND_SIGNALS.slice(0, 3).map((item) => (
+              <div
                 key={item.pill}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 5,
-                }}
+                style={{ display: "flex", alignItems: "center", gap: 7 }}
               >
                 <span
                   style={{
@@ -1426,39 +1435,110 @@ export default function MultiPaneChart({
                     borderRadius: 4,
                     fontSize: 10,
                     lineHeight: 1.4,
-                    whiteSpace: "nowrap",
+                    minWidth: 26,
+                    textAlign: "center",
+                    flexShrink: 0,
                   }}
                 >
                   {item.pill}
                 </span>
                 <span>{item.label}</span>
-              </span>
+              </div>
             ))}
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px" }}>
-            {CHAN_LEGEND_OVERLAYS.map((item) => (
-              <span
-                key={item.id}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 5,
-                }}
+
+          {/* Column 2: Sell & Expansion */}
+          <div className="stack" style={{ gap: 5 }}>
+            <div
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                textTransform: "uppercase",
+                letterSpacing: "0.04em",
+                color: "var(--fg-2)",
+              }}
+            >
+              Sell &amp; Expansion
+            </div>
+            {CHAN_LEGEND_SIGNALS.slice(3).map((item) => (
+              <div
+                key={item.pill}
+                style={{ display: "flex", alignItems: "center", gap: 7 }}
               >
-                {item.kind === "box" ? (
-                  <span
-                    style={{
-                      width: 12,
-                      height: 10,
-                      flexShrink: 0,
-                      ...item.style,
-                    }}
-                  />
-                ) : (
-                  <span style={{ width: 14, flexShrink: 0, ...item.style }} />
-                )}
+                <span
+                  style={{
+                    background: item.color,
+                    color: "#ffffff",
+                    fontWeight: 700,
+                    padding: "1px 5px",
+                    borderRadius: 4,
+                    fontSize: 10,
+                    lineHeight: 1.4,
+                    minWidth: 26,
+                    textAlign: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  {item.pill}
+                </span>
                 <span>{item.label}</span>
-              </span>
+              </div>
+            ))}
+          </div>
+
+          {/* Column 3: Consolidation Ranges (中枢) */}
+          <div className="stack" style={{ gap: 5 }}>
+            <div
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                textTransform: "uppercase",
+                letterSpacing: "0.04em",
+                color: "var(--fg-2)",
+              }}
+            >
+              Ranges (中枢)
+            </div>
+            {CHAN_LEGEND_OVERLAYS.slice(0, 3).map((item) => (
+              <div
+                key={item.id}
+                style={{ display: "flex", alignItems: "center", gap: 7 }}
+              >
+                <span
+                  style={{
+                    width: 14,
+                    height: 11,
+                    borderRadius: 2,
+                    flexShrink: 0,
+                    ...item.style,
+                  }}
+                />
+                <span>{item.label}</span>
+              </div>
+            ))}
+          </div>
+
+          {/* Column 4: Strokes & Reference Levels */}
+          <div className="stack" style={{ gap: 5 }}>
+            <div
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                textTransform: "uppercase",
+                letterSpacing: "0.04em",
+                color: "var(--fg-2)",
+              }}
+            >
+              Strokes &amp; Levels
+            </div>
+            {CHAN_LEGEND_OVERLAYS.slice(3).map((item) => (
+              <div
+                key={item.id}
+                style={{ display: "flex", alignItems: "center", gap: 7 }}
+              >
+                <span style={{ width: 16, flexShrink: 0, ...item.style }} />
+                <span>{item.label}</span>
+              </div>
             ))}
           </div>
         </div>
