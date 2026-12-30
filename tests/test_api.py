@@ -129,6 +129,85 @@ def test_health_and_ohlcv_endpoints(client: TestClient) -> None:
     assert missing.status_code == 404
 
 
+# ---------- pagination / infinite pan-left history ----------
+
+
+def test_ohlcv_before_cursor_returns_strictly_earlier_bars(client: TestClient) -> None:
+    """`before` pages strictly older bars with zero timestamp overlap, and `has_more` is present."""
+    first_page = client.get(
+        "/api/ohlcv/SPY", params={"timeframe": "1Day", "limit": 100}
+    )
+    assert first_page.status_code == 200
+    fbody = first_page.json()
+    assert "has_more" in fbody
+    assert fbody["has_more"] is True
+    assert len(fbody["bars"]) == 100
+    first_time = fbody["bars"][0]["time"]
+
+    older_page = client.get(
+        "/api/ohlcv/SPY",
+        params={"timeframe": "1Day", "limit": 100, "before": first_time},
+    )
+    assert older_page.status_code == 200
+    obody = older_page.json()
+    assert len(obody["bars"]) == 100
+    # Strictly earlier than the cursor, and no overlap with the first page.
+    first_page_times = {b["time"] for b in fbody["bars"]}
+    for bar in obody["bars"]:
+        assert bar["time"] < first_time
+        assert bar["time"] not in first_page_times
+    # Newest returned bar is immediately adjacent-to-older than the cursor.
+    assert obody["bars"][-1]["time"] < first_time
+
+
+def test_indicators_before_cursor_matches_ohlcv_timestamps(client: TestClient) -> None:
+    """Indicator `before` pages are strictly earlier and share timestamps with OHLCV pages."""
+    ohlcv_page = client.get(
+        "/api/ohlcv/SPY", params={"timeframe": "1Day", "limit": 100}
+    )
+    assert ohlcv_page.status_code == 200
+    cursor_time = ohlcv_page.json()["bars"][0]["time"]
+
+    ind = client.get(
+        "/api/indicators/SPY",
+        params={"timeframe": "1Day", "limit": 100, "before": cursor_time},
+    )
+    assert ind.status_code == 200
+    ibody = ind.json()
+    assert "has_more" in ibody
+    series = ibody["series"]
+    assert len(series) == 100
+    for point in series:
+        assert point["time"] < cursor_time
+    # Moving averages / MACD stay warm across the boundary (computed on full df).
+    assert series[-1]["sma_200"] is not None
+    assert series[-1]["macd"] is not None
+
+    # Same timestamps as the strictly-earlier OHLCV page.
+    older_ohlcv = client.get(
+        "/api/ohlcv/SPY",
+        params={"timeframe": "1Day", "limit": 100, "before": cursor_time},
+    )
+    assert older_ohlcv.status_code == 200
+    ohlcv_times = [b["time"] for b in older_ohlcv.json()["bars"]]
+    assert [p["time"] for p in series] == ohlcv_times
+
+
+def test_invalid_before_cursor_returns_400(client: TestClient) -> None:
+    """Unparseable `before` cursors are rejected with HTTP 400."""
+    resp = client.get(
+        "/api/ohlcv/SPY", params={"timeframe": "1Day", "before": "not-a-date"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Invalid before cursor: not-a-date"
+
+    ind_resp = client.get(
+        "/api/indicators/SPY", params={"timeframe": "1Day", "before": "??"}
+    )
+    assert ind_resp.status_code == 400
+    assert ind_resp.json()["detail"] == "Invalid before cursor: ??"
+
+
 def test_indicators_and_chan_endpoints(client: TestClient) -> None:
     ind = client.get("/api/indicators/SPY", params={"timeframe": "1Day", "limit": 252, "bins": 24})
     assert ind.status_code == 200

@@ -34,6 +34,8 @@ export interface OhlcvResponse {
   symbol: string;
   timeframe: Timeframe;
   has_live_bar: boolean;
+  /** True when strictly-older bars exist (or may still be backfilled). */
+  has_more?: boolean;
   bars: OhlcvBar[];
 }
 
@@ -100,6 +102,8 @@ export interface IndicatorSnapshot {
 export interface IndicatorsResponse {
   symbol: string;
   timeframe: Timeframe;
+  /** True when strictly-older indicator points exist (or may still be backfilled). */
+  has_more?: boolean;
   snapshot: IndicatorSnapshot;
   series: IndicatorPoint[];
 }
@@ -407,6 +411,8 @@ export function fetchOhlcv(
     timeframe?: Timeframe;
     limit?: number;
     includeLive?: boolean;
+    /** Return only bars strictly before this cursor ("YYYY-MM-DD" or unix seconds). */
+    before?: string | number;
   } = {},
 ): Promise<OhlcvResponse> {
   const params = new URLSearchParams({
@@ -414,6 +420,7 @@ export function fetchOhlcv(
     limit: String(opts.limit ?? 252),
     include_live: String(opts.includeLive ?? false),
   });
+  if (opts.before !== undefined) params.set("before", String(opts.before));
   return request<OhlcvResponse>(`/api/ohlcv/${encodeURIComponent(symbol)}?${params}`);
 }
 
@@ -423,6 +430,8 @@ export function fetchIndicators(
     timeframe?: Timeframe;
     limit?: number;
     bins?: number;
+    /** Return only indicator points strictly before this cursor. */
+    before?: string | number;
   } = {},
 ): Promise<IndicatorsResponse> {
   const params = new URLSearchParams({
@@ -430,6 +439,7 @@ export function fetchIndicators(
     limit: String(opts.limit ?? 252),
     bins: String(opts.bins ?? 24),
   });
+  if (opts.before !== undefined) params.set("before", String(opts.before));
   return request<IndicatorsResponse>(
     `/api/indicators/${encodeURIComponent(symbol)}?${params}`,
   );

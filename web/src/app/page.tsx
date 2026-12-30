@@ -59,6 +59,14 @@ export default function HomePage() {
   const [deepError, setDeepError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
+  // ---------- infinite pan-left history loading ----------
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+  const loadingMoreRef = useRef(false);
+  // Incremented whenever the symbol/timeframe/refresh changes so in-flight
+  // older-history responses from a stale selection are discarded.
+  const loadGenRef = useRef(0);
+
   // ---------- chartlist editor ----------
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorName, setEditorName] = useState("");
@@ -136,6 +144,8 @@ export default function HomePage() {
     let cancelled = false;
     setDeepLoading(true);
     setDeepError(null);
+    loadGenRef.current += 1; // discard any in-flight older-history loads
+    setLoadingMoreHistory(false);
 
     const load = async () => {
       try {
@@ -146,6 +156,8 @@ export default function HomePage() {
         ]);
         if (cancelled) return;
         setDeepData({ ohlcv, indicators, analysis });
+        setHasMoreHistory(Boolean(ohlcv.has_more));
+        setLoadingMoreHistory(false);
       } catch (err) {
         if (!cancelled) {
           setDeepData(null);
@@ -160,6 +172,57 @@ export default function HomePage() {
       cancelled = true;
     };
   }, [symbol, timeframe, includeLive, refreshNonce, viewMode]);
+
+  // ---------- infinite pan-left history loading ----------
+  const loadMoreHistory = useCallback(async () => {
+    if (!symbol || !deepData || loadingMoreRef.current || !hasMoreHistory) return;
+    const oldestTime = deepData.ohlcv.bars[0]?.time;
+    if (oldestTime == null) return;
+
+    const gen = loadGenRef.current;
+    loadingMoreRef.current = true;
+    setLoadingMoreHistory(true);
+    try {
+      const [olderOhlcv, olderInd] = await Promise.all([
+        fetchOhlcv(symbol, { timeframe, limit: 400, before: oldestTime }),
+        fetchIndicators(symbol, { timeframe, limit: 400, before: oldestTime }),
+      ]);
+      if (gen !== loadGenRef.current) return; // stale selection; discard
+      if (olderOhlcv.bars.length === 0) {
+        setHasMoreHistory(false);
+        return;
+      }
+      setDeepData((prev) => {
+        if (!prev) return prev;
+        // Deduplicate by time key so zero duplicate timestamps are ever passed
+        // to Lightweight Charts.
+        const existingTimes = new Set(prev.ohlcv.bars.map((b) => b.time));
+        const newBars = olderOhlcv.bars.filter((b) => !existingTimes.has(b.time));
+        const existingIndTimes = new Set(prev.indicators.series.map((p) => p.time));
+        const newSeries = olderInd.series.filter((p) => !existingIndTimes.has(p.time));
+        return {
+          ...prev,
+          ohlcv: {
+            ...prev.ohlcv,
+            has_more: olderOhlcv.has_more,
+            bars: [...newBars, ...prev.ohlcv.bars],
+          },
+          indicators: {
+            ...prev.indicators,
+            has_more: olderInd.has_more,
+            series: [...newSeries, ...prev.indicators.series],
+          },
+        };
+      });
+      setHasMoreHistory(Boolean(olderOhlcv.has_more));
+    } catch {
+      // Older-history fetch failures are non-fatal; leave the chart as-is.
+      console.warn(`Older-history load failed for ${symbol} (${timeframe}).`);
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMoreHistory(false);
+    }
+  }, [symbol, deepData, timeframe, hasMoreHistory]);
 
   // ---------- refresh (force backend sync, then reload) ----------
   const onRefresh = async () => {
@@ -448,6 +511,9 @@ export default function HomePage() {
               weeklyChan={deepData.analysis.weekly_chan}
               pivots={deepData.analysis.pivots}
               height={640}
+              hasMoreHistory={hasMoreHistory}
+              loadingMoreHistory={loadingMoreHistory}
+              onLoadMoreHistory={loadMoreHistory}
             />
           </div>
           <div style={{ minWidth: 0 }}>

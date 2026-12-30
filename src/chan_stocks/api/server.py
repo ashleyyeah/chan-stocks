@@ -30,6 +30,7 @@ from chan_stocks.data import (
     build_data_provider,
     resample_daily_to_weekly,
 )
+from chan_stocks.data.base import StoredTimeframe
 from chan_stocks.data.chartlists import ChartList, ChartListStore
 from chan_stocks.indicators import compute_all_indicators, extract_indicator_snapshot
 from chan_stocks.models import AssetClass
@@ -72,6 +73,29 @@ def _bar_time(ts: pd.Timestamp, timeframe: str) -> str | int:
     if timeframe in ("1Day", "1Week"):
         return ts.strftime("%Y-%m-%d")
     return int(pd.Timestamp(ts).timestamp())
+
+
+def _parse_before_param(before: str, timeframe: Timeframe) -> pd.Timestamp:
+    """Parse a `before` pagination cursor into a UTC-aware pandas Timestamp.
+
+    Hourly cursors are unix seconds (matching the chart's 1H time format);
+    daily/weekly cursors are ISO date strings. Raises HTTP 400 when unparseable.
+    """
+    try:
+        if timeframe == "1Hour":
+            try:
+                return pd.Timestamp(int(float(before)), unit="s", tz="UTC")
+            except (ValueError, OverflowError):
+                ts = pd.Timestamp(before)
+                return (
+                    ts.tz_convert("UTC") if ts.tzinfo is not None else ts.tz_localize("UTC")
+                )
+        ts = pd.Timestamp(before)
+        return ts.tz_convert("UTC") if ts.tzinfo is not None else ts.tz_localize("UTC")
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid before cursor: {before}"
+        ) from exc
 
 
 def _last_completed_weekday(today: date) -> date:
@@ -142,6 +166,10 @@ def create_app(
     # the staleness-refresh cooldown (avoids hammering providers on holidays or
     # for persistently failing tickers).
     _last_sync_at: dict[str, float] = {}
+
+    # (symbol, source_tf) pairs whose older-history backfill has been exhausted,
+    # so panning past the earliest cached bar doesn't spin on provider errors.
+    _backfill_exhausted: set[tuple[str, str]] = set()
 
     def _ensure_synced(
         symbol: str,
@@ -234,15 +262,81 @@ def create_app(
     def health() -> dict:
         return {"status": "ok", "version": "0.1.0"}
 
+    def _ensure_history_before(
+        symbol: str,
+        timeframe: Timeframe,
+        before_ts: pd.Timestamp,
+        limit: int,
+    ) -> pd.DataFrame:
+        """Load bars for a timeframe including older-than-cursor history.
+
+        When fewer than `limit` bars exist strictly before `before_ts`, attempts a
+        one-shot provider backfill of older history into SQLite (unless the pair is
+        already known exhausted). Returns the full working dataframe.
+        """
+        sym = symbol.upper()
+        source_tf: StoredTimeframe = "1Hour" if timeframe == "1Hour" else "1Day"
+
+        raw_df = _ensure_synced(sym, source_tf)
+        df = resample_daily_to_weekly(raw_df) if timeframe == "1Week" else raw_df
+
+        older_count = int((df.index < before_ts).sum())
+        if (
+            older_count < limit
+            and auto_sync
+            and active_provider is not None
+            and (sym, source_tf) not in _backfill_exhausted
+        ):
+            lock = _get_sync_lock(sym)
+            with lock:
+                raw_df = store.load_bars(sym, source_tf)
+                earliest = store.get_earliest_timestamp(sym, source_tf)
+                if earliest is not None:
+                    try:
+                        added = store.backfill_older_bars(
+                            sym,
+                            source_tf,
+                            active_provider,
+                            earliest,
+                            years=config.data.daily_history_years,
+                            hourly_days=config.data.hourly_history_days,
+                        )
+                        new_earliest = store.get_earliest_timestamp(sym, source_tf)
+                        if (
+                            added == 0
+                            or new_earliest is None
+                            or new_earliest >= earliest
+                        ):
+                            _backfill_exhausted.add((sym, source_tf))
+                    except Exception as exc:  # noqa: BLE001 - provider errors must not crash the API
+                        logger.warning(
+                            "Older-history backfill failed for %s (%s): %s",
+                            sym,
+                            source_tf,
+                            exc,
+                        )
+                        _backfill_exhausted.add((sym, source_tf))
+                raw_df = store.load_bars(sym, source_tf)
+                df = resample_daily_to_weekly(raw_df) if timeframe == "1Week" else raw_df
+        return df
+
     @app.get("/api/ohlcv/{symbol}")
     def ohlcv(
         symbol: str,
         timeframe: Timeframe = "1Day",
         limit: int = 252,
         include_live: bool = False,
+        before: str | None = None,
     ) -> dict:
-        df, has_live_bar = _load_tf_df(symbol, timeframe, include_live)
-        tail = df.tail(max(1, limit))
+        if before is not None:
+            before_ts = _parse_before_param(before, timeframe)
+            df = _ensure_history_before(symbol, timeframe, before_ts, limit)
+            older = df[df.index < before_ts]
+            has_live_bar = False
+        else:
+            df, has_live_bar = _load_tf_df(symbol, timeframe, include_live)
+            older = df
+        tail = older.tail(max(1, limit))
         bars = [
             {
                 "time": _bar_time(ts, timeframe),
@@ -254,10 +348,21 @@ def create_app(
             }
             for ts, row in tail.iterrows()
         ]
+        source_tf = "1Hour" if timeframe == "1Hour" else "1Day"
+        has_more = bool(
+            len(older) > len(tail)
+            or (
+                len(tail) > 0
+                and auto_sync
+                and active_provider is not None
+                and (symbol.upper(), source_tf) not in _backfill_exhausted
+            )
+        )
         return {
             "symbol": symbol.upper(),
             "timeframe": timeframe,
             "has_live_bar": has_live_bar,
+            "has_more": has_more,
             "bars": bars,
         }
 
@@ -267,8 +372,15 @@ def create_app(
         timeframe: Timeframe = "1Day",
         limit: int = 252,
         bins: int = 24,
+        before: str | None = None,
     ) -> dict:
-        df, _ = _load_tf_df(symbol, timeframe, include_live=False)
+        if before is not None:
+            before_ts = _parse_before_param(before, timeframe)
+            df = _ensure_history_before(symbol, timeframe, before_ts, limit)
+        else:
+            df, _ = _load_tf_df(symbol, timeframe, include_live=False)
+        # Compute indicators on the FULL dataframe so moving averages / PMO / MACD
+        # remain 100% seamless across the pagination boundary.
         ind_df = compute_all_indicators(df)
         snap = extract_indicator_snapshot(
             ind_df,
@@ -276,7 +388,8 @@ def create_app(
             visible_bars=limit,
         )
 
-        tail = ind_df.tail(max(1, limit))
+        older_ind = ind_df[ind_df.index < before_ts] if before is not None else ind_df
+        tail = older_ind.tail(max(1, limit))
         series_fields = [
             "ema_21",
             "sma_50",
@@ -301,9 +414,20 @@ def create_app(
                 point[field] = _clean_float(row.get(field))
             series.append(point)
 
+        source_tf = "1Hour" if timeframe == "1Hour" else "1Day"
+        has_more = bool(
+            len(older_ind) > len(tail)
+            or (
+                len(tail) > 0
+                and auto_sync
+                and active_provider is not None
+                and (symbol.upper(), source_tf) not in _backfill_exhausted
+            )
+        )
         return {
             "symbol": symbol.upper(),
             "timeframe": timeframe,
+            "has_more": has_more,
             "snapshot": snap.model_dump(),
             "series": series,
         }

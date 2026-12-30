@@ -221,6 +221,53 @@ class MarketDataStore:
             return None
         return pd.Timestamp(row[0], tz="UTC") if pd.Timestamp(row[0]).tzinfo is None else pd.Timestamp(row[0]).tz_convert("UTC")
 
+    def get_earliest_timestamp(
+        self,
+        symbol: str,
+        timeframe: StoredTimeframe,
+    ) -> pd.Timestamp | None:
+        """Return the oldest cached bar timestamp (UTC), or None when no bars exist."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MIN(timestamp) FROM ohlcv_bars WHERE symbol = ? AND timeframe = ?",
+                (symbol.upper(), timeframe),
+            ).fetchone()
+        if not row or not row[0]:
+            return None
+        return pd.Timestamp(row[0], tz="UTC") if pd.Timestamp(row[0]).tzinfo is None else pd.Timestamp(row[0]).tz_convert("UTC")
+
+    def backfill_older_bars(
+        self,
+        symbol: str,
+        timeframe: StoredTimeframe,
+        provider: MarketDataProvider,
+        before_ts: pd.Timestamp,
+        years: int = 8,
+        hourly_days: int = 60,
+    ) -> int:
+        """Fetch and persist bars strictly older than `before_ts` from the provider.
+
+        Returns the number of bars upserted (0 when the provider has no older data).
+        """
+        before_utc = (
+            before_ts.tz_convert("UTC")
+            if before_ts.tzinfo is not None
+            else before_ts.tz_localize("UTC")
+        )
+        if timeframe == "1Day":
+            start = (before_utc - timedelta(days=years * 366)).to_pydatetime()
+        else:  # "1Hour"
+            start = (before_utc - timedelta(days=hourly_days)).to_pydatetime()
+
+        fetched = provider.fetch_bars(
+            symbol, timeframe, start=start, end=before_utc.to_pydatetime()
+        )
+        if not fetched.empty:
+            fetched = fetched[fetched.index < before_utc]
+        if fetched.empty:
+            return 0
+        return self.upsert_bars(symbol, timeframe, fetched)
+
     def sync_symbol(
         self,
         symbol: str,

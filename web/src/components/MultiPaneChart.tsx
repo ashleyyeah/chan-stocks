@@ -167,6 +167,12 @@ interface MultiPaneChartProps {
   weeklyChan?: ChanTimeframeAnalysis | null;
   pivots: PivotLevels | null;
   height?: number;
+  /** True when strictly-older bars exist (or may still be backfilled). */
+  hasMoreHistory?: boolean;
+  /** True while an older-history page is being fetched. */
+  loadingMoreHistory?: boolean;
+  /** Called when the user pans to the left edge and more history is available. */
+  onLoadMoreHistory?: () => void;
 }
 
 type NumericIndicatorKey = Exclude<keyof IndicatorPoint, "time">;
@@ -484,6 +490,9 @@ export default function MultiPaneChart({
   weeklyChan,
   pivots,
   height = 640,
+  hasMoreHistory = false,
+  loadingMoreHistory = false,
+  onLoadMoreHistory,
 }: MultiPaneChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const refsRef = useRef<ChartRefs | null>(null);
@@ -502,6 +511,25 @@ export default function MultiPaneChart({
   // the crosshair listener only re-renders when the time actually changes.
   const [hoveredTime, setHoveredTime] = useState<string | number | null>(null);
   const hoveredTimeRef = useRef<string | number | null>(null);
+
+  // Mirrors of the infinite-scroll props so the chart's (mount-once)
+  // subscribeVisibleLogicalRangeChange callback always sees fresh values
+  // without recreating the chart.
+  const hasMoreRef = useRef(hasMoreHistory);
+  const loadingMoreRef = useRef(loadingMoreHistory);
+  const onLoadMoreRef = useRef(onLoadMoreHistory);
+  useEffect(() => {
+    hasMoreRef.current = hasMoreHistory;
+    loadingMoreRef.current = loadingMoreHistory;
+    onLoadMoreRef.current = onLoadMoreHistory;
+  }, [hasMoreHistory, loadingMoreHistory, onLoadMoreHistory]);
+
+  // Prepend-viewport bookkeeping: remember the last data key, candle count, and
+  // first bar time so a prepend can shift the visible logical range instead of
+  // snapping the camera (zero-jump infinite scroll).
+  const prevKeyRef = useRef<string | null>(null);
+  const prevLenRef = useRef(0);
+  const prevFirstTimeRef = useRef<Time | null>(null);
 
   // Reset the hover readout whenever the symbol or timeframe switches.
   useEffect(() => {
@@ -770,9 +798,18 @@ export default function MultiPaneChart({
       panes[i]?.setStretchFactor(1);
     }
 
-    // Keep the volume profile synced with the visible logical range.
+    // Keep the volume profile synced with the visible logical range, and start
+    // an older-history fetch when the user pans toward the oldest loaded bar.
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       if (range) vp.setVisibleRange(range.from, range.to);
+      if (
+        range &&
+        range.from < 25 &&
+        hasMoreRef.current &&
+        !loadingMoreRef.current
+      ) {
+        onLoadMoreRef.current?.();
+      }
     });
 
     // Dynamic crosshair hover readouts: publish the hovered bar's time key so
@@ -929,15 +966,54 @@ export default function MultiPaneChart({
       });
     }
 
+    // Detect a prepend (older bars added on the left for the same symbol/timeframe)
+    // so the viewport can be shifted by the number of added bars — zero camera jump.
+    const key = `${symbol}:${timeframe}`;
+    const prevKey = prevKeyRef.current;
+    const prevCandleLen = prevLenRef.current;
+    const prevFirstTime = prevFirstTimeRef.current;
+    const sameKey = prevKey === key;
+    const isPrepend =
+      sameKey &&
+      candleData.length > prevCandleLen &&
+      prevCandleLen > 0 &&
+      candleData[0]?.time !== prevFirstTime;
+
+    const prevRange = isPrepend
+      ? refs.chart.timeScale().getVisibleLogicalRange()
+      : null;
+
     refs.candle.setData(candleData);
     refs.vp.setData(bars.filter((b) => b.volume != null && b.volume > 0));
 
-    refs.chart.timeScale().fitContent();
-    const range = refs.chart.timeScale().getVisibleLogicalRange();
-    if (range) {
-      refs.vp.setVisibleRange(range.from, range.to);
+    if (isPrepend && prevRange) {
+      // Prepend: shift the visible window right by the number of added bars so
+      // the same historical bars stay on screen.
+      const added = candleData.length - prevCandleLen;
+      refs.chart
+        .timeScale()
+        .setVisibleLogicalRange({
+          from: prevRange.from + added,
+          to: prevRange.to + added,
+        });
+      const range = refs.chart.timeScale().getVisibleLogicalRange();
+      if (range) {
+        refs.vp.setVisibleRange(range.from, range.to);
+      }
+    } else {
+      // Fresh load (new symbol/timeframe or refresh): fit all content.
+      refs.chart.timeScale().fitContent();
+      const range = refs.chart.timeScale().getVisibleLogicalRange();
+      if (range) {
+        refs.vp.setVisibleRange(range.from, range.to);
+      }
     }
-  }, [bars]);
+
+    prevKeyRef.current = key;
+    prevLenRef.current = candleData.length;
+    prevFirstTimeRef.current =
+      candleData.length > 0 ? candleData[0].time : null;
+  }, [bars, symbol, timeframe]);
 
   // ---------- Chan overlay data ----------
   useEffect(() => {
@@ -1231,6 +1307,11 @@ export default function MultiPaneChart({
       >
         <strong style={{ fontSize: 14 }}>{symbol}</strong>
         <span className="badge neutral">{tfLabel}</span>
+        {loadingMoreHistory && (
+          <span className="muted" style={{ fontSize: 11 }}>
+            Loading earlier…
+          </span>
+        )}
         {legend.dateLabel != null ? (
           <span
             className="badge neutral mono"
