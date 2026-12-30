@@ -7,6 +7,7 @@ import logging
 import sys
 from pathlib import Path
 
+from chan_stocks.backtest import run_walk_forward_backtest
 from chan_stocks.config import load_app_config, load_env_settings
 from chan_stocks.data import MarketDataStore, build_data_provider
 from chan_stocks.mcp_server import run_mcp_server
@@ -108,6 +109,38 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Symbols to sync (default: all watchlist symbols).",
     )
 
+    # --- backtest: walk-forward historical backtest ---
+    backtest_parser = subparsers.add_parser(
+        "backtest",
+        help="Run the zero-lookahead walk-forward backtest for one symbol.",
+    )
+    backtest_parser.add_argument("symbol", metavar="SYMBOL", help="Ticker symbol to backtest.")
+    backtest_parser.add_argument(
+        "--step",
+        type=int,
+        default=5,
+        help="Walk-forward evaluation step in bars (default: 5).",
+    )
+    backtest_parser.add_argument(
+        "--warmup",
+        type=int,
+        default=260,
+        help="Warmup bars skipped before the first evaluation point (default: 260).",
+    )
+    backtest_parser.add_argument(
+        "--sgov-yield",
+        type=float,
+        default=0.04,
+        dest="sgov_yield",
+        help="Annual SGOV cash yield used for the defensive sleeve (default: 0.04).",
+    )
+    backtest_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Print the full BacktestReport as JSON.",
+    )
+
     # --- analyze: single ticker ---
     analyze_parser = subparsers.add_parser(
         "analyze",
@@ -185,6 +218,63 @@ def _cmd_sync(args: argparse.Namespace, config_path: str | None) -> int:
             f"{symbol}: {counts.get('1Day', 0)} daily bars, "
             f"{counts.get('1Hour', 0)} hourly bars upserted"
         )
+    return 0
+
+
+def _cmd_backtest(args: argparse.Namespace, config_path: str | None) -> int:
+    config = load_app_config(config_path)
+
+    symbol = args.symbol.upper()
+    store = MarketDataStore(config.data.db_path)
+    daily_df = store.load_bars(symbol, "1Day")
+    if daily_df.empty:
+        print(
+            f"Error: no cached 1Day bars for {symbol}. Run `chan-stocks sync --symbols {symbol}` first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    report = run_walk_forward_backtest(
+        daily_df,
+        symbol,
+        step_days=args.step,
+        warmup_bars=args.warmup,
+        sgov_annual_yield=args.sgov_yield,
+    )
+
+    if args.as_json:
+        print(report.model_dump_json(indent=2))
+        return 0
+
+    print(f"\n=== Walk-forward backtest: {report.symbol} ({report.start_date} -> {report.end_date}) ===")
+    print(
+        f"Bars evaluated: {report.bars_evaluated} | step: {report.step_days}d | "
+        f"SGOV yield: {report.sgov_annual_yield:.2%}"
+    )
+
+    header = ("Variant", "Return", "CAGR", "MaxDD", "Sharpe", "TimeInMkt", "DefExits", "Whipsaws")
+    rows = [
+        (
+            r.variant.name,
+            f"{r.total_return_pct:+.2f}%",
+            f"{r.cagr_pct:+.2f}%",
+            f"{r.max_drawdown_pct:.2f}%",
+            f"{r.sharpe_ratio:.2f}",
+            f"{r.time_in_market_pct:.1f}%",
+            str(r.defensive_switches),
+            str(r.whipsaw_exits),
+        )
+        for r in report.results
+    ]
+    widths = [
+        max(len(header[i]), *(len(row[i]) for row in rows)) if rows else len(header[i])
+        for i in range(len(header))
+    ]
+    line = "  ".join(h.ljust(widths[i]) for i, h in enumerate(header))
+    print(line)
+    print("  ".join("-" * w for w in widths))
+    for row in rows:
+        print("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)))
     return 0
 
 
@@ -300,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_sync(args, args.config)
         if args.command == "analyze":
             return _cmd_analyze(args, args.config)
+        if args.command == "backtest":
+            return _cmd_backtest(args, args.config)
         if args.command == "serve":
             return _cmd_serve(args, args.config)
         if args.command == "mcp":

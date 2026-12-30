@@ -16,6 +16,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from chan_stocks.backtest import run_walk_forward_backtest
 from chan_stocks.config import (
     AppConfig,
     EnvSettings,
@@ -339,6 +340,38 @@ def create_app(
             generate_chart=False,
         )
         return analysis.model_dump()
+
+    @app.get("/api/backtest/{symbol}")
+    def backtest(
+        symbol: str,
+        step: int = 5,
+        warmup: int = 260,
+        sgov_yield: float = 0.04,
+    ) -> dict:
+        """Zero-lookahead walk-forward backtest of portfolio-rule variants."""
+        sym = symbol.upper()
+        daily_df = _ensure_synced(sym, "1Day")
+        if daily_df.empty:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No daily bars available for {sym}.",
+            )
+        if len(daily_df) <= warmup + max(1, step):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Not enough bars for {sym}: need more than warmup ({warmup}) "
+                    f"+ step ({step}), got {len(daily_df)}."
+                ),
+            )
+        report = run_walk_forward_backtest(
+            daily_df,
+            sym,
+            step_days=step,
+            warmup_bars=warmup,
+            sgov_annual_yield=sgov_yield,
+        )
+        return report.model_dump()
 
     @app.post("/api/sync/{symbol}")
     def sync_symbol(symbol: str) -> dict:
