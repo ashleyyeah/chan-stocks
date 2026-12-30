@@ -547,6 +547,59 @@ def test_get_report_content_and_validation_errors(tmp_path: Path) -> None:
         assert resp.status_code in (400, 404)
 
 
+def test_report_charts_endpoint_and_payload_in_report_detail(tmp_path: Path) -> None:
+    """`/api/reports/charts/{filename}` serves report PNGs safely, and report
+    detail responses carry the deterministic JSON `payload`."""
+    client = _make_client(tmp_path)
+
+    # Generate a report with charts for every ticker to guarantee PNG output.
+    resp = client.post(
+        "/api/report",
+        json={"sync": False, "llm_provider": "template", "generate_charts_for": "all"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    report_id = body["report_id"]
+
+    # Detail endpoint returns the full JSON payload with tickers.
+    detail = client.get(f"/api/reports/{report_id}")
+    assert detail.status_code == 200
+    dbody = detail.json()
+    assert dbody["payload"] is not None
+    assert {t["symbol"] for t in dbody["payload"]["tickers"]} == {"SPY", "MSFT"}
+
+    # Collect the chart PNG filenames written for this report.
+    png_names: list[str] = []
+    for ticker in body["payload"]["tickers"]:
+        for key in ("chart_path", "weekly_chart_path"):
+            p = ticker.get(key)
+            if p:
+                png_names.append(Path(p).name)
+    assert png_names, "expected at least one chart PNG with generate_charts_for='all'"
+
+    # Valid chart filename -> 200 image/png with real PNG magic bytes.
+    chart_resp = client.get(f"/api/reports/charts/{png_names[0]}")
+    assert chart_resp.status_code == 200
+    assert chart_resp.headers["content-type"] == "image/png"
+    assert chart_resp.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # Non-PNG filenames are rejected with 400.
+    bad = client.get("/api/reports/charts/notes.txt")
+    assert bad.status_code == 400
+    assert bad.json()["detail"] == "Invalid chart filename."
+
+    # Path-traversal attempts never escape the output dir (400 at the handler,
+    # or normalized to a router 404 before any file is read).
+    for bad_name in ("..%2Fsecret.png", "../secret.png"):
+        r = client.get(f"/api/reports/charts/{bad_name}")
+        assert r.status_code in (400, 404), f"expected 400/404 for {bad_name!r}"
+
+    # Well-formed but missing PNG -> 404.
+    missing = client.get("/api/reports/charts/2024-01-01_ZZZZ.png")
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "Chart image not found."
+
+
 def test_symbols_search_empty_returns_cached_symbols(client: TestClient) -> None:
     """Empty query returns locally cached SQLite symbols (SPY and MSFT), not a static list."""
     resp = client.get("/api/symbols/search")

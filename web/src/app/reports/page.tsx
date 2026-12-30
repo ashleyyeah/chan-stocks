@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import MarkdownView from "@/components/MarkdownView";
+import VisualReportDigest from "@/components/VisualReportDigest";
 import {
   deleteSubscription,
   fetchAuthMe,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/api";
 
 type LlmMode = "template" | "auto";
+type ReportViewMode = "visual" | "markdown";
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -53,8 +55,12 @@ export default function ReportsPage() {
 
   // ---------- generation ----------
   const [llmMode, setLlmMode] = useState<LlmMode>("template");
+  const [genWatchlist, setGenWatchlist] = useState("");
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
+
+  // ---------- viewer mode (Visual Digest vs raw Markdown) ----------
+  const [viewMode, setViewMode] = useState<ReportViewMode>("markdown");
 
   // ---------- copy confirmation ----------
   const [copied, setCopied] = useState(false);
@@ -230,6 +236,12 @@ export default function ReportsPage() {
     [reports, activeFilename],
   );
 
+  // Default the viewer to the Visual Digest whenever the active report carries
+  // a JSON payload; old text-only reports fall back to Markdown.
+  useEffect(() => {
+    setViewMode(content?.payload ? "visual" : "markdown");
+  }, [content]);
+
   // ---------- generate ----------
   const onGenerate = async () => {
     setGenerating(true);
@@ -238,22 +250,23 @@ export default function ReportsPage() {
       const res = await generateMorningReport({
         sync: false,
         llm_provider: llmMode,
-        generate_charts_for: "none",
+        generate_charts_for: "alerts_only",
+        chartlist_name: genWatchlist || undefined,
       });
       const list = await loadReports();
       const filename = filenameFromReportPath(res.report_path);
-      // Immediately display the freshly generated report (fall back to its
-      // inline markdown if it is not yet in the refreshed archive listing).
+      // Immediately store the fresh payload + markdown so the Visual Digest
+      // with its annotated PNG screenshots renders right away, even before
+      // the archive selection effect (if any) refetches from the server.
+      setContent({
+        filename,
+        date: filename.slice(0, 10),
+        markdown: res.markdown,
+        chartlist_name: genWatchlist || undefined,
+        payload: res.payload ?? null,
+      });
       if (list.some((r) => r.filename === filename)) {
         setActiveFilename(filename);
-      } else if (res.markdown) {
-        // Fallback: show the inline markdown directly (do not touch the
-        // selection, which would trigger the content effect and clear it).
-        setContent({
-          filename,
-          date: filename.slice(0, 10),
-          markdown: res.markdown,
-        });
       }
     } catch (err) {
       setGenerateError(
@@ -298,6 +311,21 @@ export default function ReportsPage() {
           </div>
 
           <span className="header-spacer" />
+
+          <select
+            className="input"
+            aria-label="Watchlist to generate the report for"
+            value={genWatchlist}
+            onChange={(e) => setGenWatchlist(e.target.value)}
+            disabled={generating}
+          >
+            <option value="">Default Watchlist</option>
+            {chartlistNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
 
           <select
             className="input"
@@ -570,6 +598,29 @@ export default function ReportsPage() {
 
             <span className="header-spacer" />
 
+            <div className="seg-control" aria-label="Report viewer mode">
+              <button
+                type="button"
+                className={viewMode === "visual" ? "seg-btn active" : "seg-btn"}
+                disabled={!content?.payload}
+                title={
+                  content?.payload
+                    ? undefined
+                    : "No JSON payload attached to this report"
+                }
+                onClick={() => setViewMode("visual")}
+              >
+                Visual Digest
+              </button>
+              <button
+                type="button"
+                className={viewMode === "markdown" ? "seg-btn active" : "seg-btn"}
+                onClick={() => setViewMode("markdown")}
+              >
+                Markdown
+              </button>
+            </div>
+
             <button
               className="btn"
               disabled={!content?.markdown}
@@ -602,7 +653,15 @@ export default function ReportsPage() {
             </div>
           )}
 
-          {!contentLoading && !contentError && content && (
+          {!contentLoading && !contentError && content && viewMode === "visual" && content.payload && (
+            <VisualReportDigest
+              payload={content.payload}
+              dateLabel={content.date}
+              chartlistName={activeMeta?.chartlist_name ?? content.chartlist_name}
+            />
+          )}
+
+          {!contentLoading && !contentError && content && viewMode === "markdown" && (
             <MarkdownView markdown={content.markdown} />
           )}
         </div>

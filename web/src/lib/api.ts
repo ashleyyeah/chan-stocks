@@ -356,8 +356,10 @@ export interface SyncResponse {
 // ---------- Reports & chartlists ----------
 
 export interface MorningReportPayload {
-  generated_at: string;
-  strategy_mode: string;
+  generated_at?: string;
+  /** Report session date ("YYYY-MM-DD") the pipeline ran for. */
+  as_of?: string;
+  strategy_mode?: string;
   tickers: TickerAnalysis[];
 }
 
@@ -365,6 +367,8 @@ export interface ReportRequest {
   sync?: boolean;
   llm_provider?: string;
   generate_charts_for?: "alerts_only" | "all" | "none";
+  /** Optional watchlist to analyze (defaults to the server's configured list). */
+  chartlist_name?: string;
 }
 
 export interface ReportResponse {
@@ -480,8 +484,25 @@ export function generateMorningReport(
       sync: req.sync ?? false,
       llm_provider: req.llm_provider ?? "template",
       generate_charts_for: req.generate_charts_for ?? "none",
+      ...(req.chartlist_name ? { chartlist_name: req.chartlist_name } : {}),
     }),
   });
+}
+
+/**
+ * Build the authenticated backend URL for an annotated chart PNG attached to
+ * a saved report (`chart_path` / `weekly_chart_path`). Accepts absolute or
+ * relative paths (both `/` and `\` separators); returns null when the value
+ * is empty or not a `.png` snapshot.
+ */
+export function reportChartUrl(
+  chartPath: string | null | undefined,
+): string | null {
+  if (!chartPath) return null;
+  const segments = chartPath.split(/[/\\]/).filter((s) => s.length > 0);
+  const basename = segments[segments.length - 1] ?? "";
+  if (!basename.toLowerCase().endsWith(".png")) return null;
+  return `${getApiBaseUrl()}/api/reports/charts/${encodeURIComponent(basename)}`;
 }
 
 /** Force an on-demand sync of a ticker into the backend's SQLite cache. */
@@ -787,6 +808,11 @@ export interface SavedReportContent {
   filename: string;
   date: string;
   markdown: string;
+  /** Watchlist the report was generated for (DB-backed reports only). */
+  chartlist_name?: string;
+  /** Full deterministic JSON snapshot powering the Visual Digest (may be null
+   *  for older text-only reports). */
+  payload?: MorningReportPayload | null;
 }
 
 export function fetchReports(): Promise<{ reports: SavedReportMeta[] }> {

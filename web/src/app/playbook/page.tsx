@@ -311,8 +311,8 @@ export default function PlaybookPage() {
                         <span className={badge.className}>{badge.label}</span>
                       </td>
                       <td className="mono" style={{ whiteSpace: "nowrap" }}>
-                        SPY {d.target_spy_pct} · Ind {d.target_individual_pct}{" "}
-                        · SGOV {d.target_sgov_pct}
+                        Core {d.target_spy_pct} · Ind {d.target_individual_pct}{" "}
+                        · Cash {d.target_sgov_pct}
                       </td>
                       <td>{d.account_routing}</td>
                       <td style={{ fontSize: 12.5 }}>{d.strategy_action}</td>
@@ -339,7 +339,8 @@ export default function PlaybookPage() {
                 </span>
               </div>
               <div className="mono" style={{ marginTop: 6 }}>
-                SPY 60%–70% · Individual up to profile cap · SGOV 0%–10%
+                Core Index (SPY/VOO/VTI) 60%–70% · Individual up to profile
+                cap · Cash / T-Bills 0%–10%
               </div>
             </div>
 
@@ -351,7 +352,8 @@ export default function PlaybookPage() {
                 </span>
               </div>
               <div className="mono" style={{ marginTop: 6 }}>
-                SPY 40%–60% · Individual 0%–10% · SGOV 30%–50%
+                Core Index (SPY/VOO/VTI) 40%–60% · Individual 0%–10% · Cash /
+                T-Bills 30%–50%
               </div>
               <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
                 Buy dips near support (ZD); trim rallies near resistance (ZG).
@@ -367,10 +369,11 @@ export default function PlaybookPage() {
                 </span>
               </div>
               <div className="mono" style={{ marginTop: 6 }}>
-                SPY 0%–20% · Individual 0% · SGOV 80%–100%
+                Core Index (SPY/VOO/VTI) 0%–20% · Individual 0% · Cash / T-Bills
+                80%–100%
               </div>
               <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                SGOV-heavy stance filters V-bottom whipsaws.
+                Cash / T-Bills-heavy stance filters V-bottom whipsaws.
               </div>
             </div>
           </div>
@@ -384,12 +387,12 @@ export default function PlaybookPage() {
               <strong>Strategy A — Core + Tactical</strong>
               <ul style={{ paddingLeft: 18, marginTop: 6 }}>
                 <li>
-                  70% core <span className="mono">SPY</span> stays untouched.
+                  70% Core Index (<span className="mono">SPY/VOO/VTI</span>)
+                  stays untouched.
                 </li>
                 <li>
-                  30% tactical sleeve of <span className="mono">SPY</span>/
-                  <span className="mono"> SGOV</span> traded in the 401(k) /
-                  Roth.
+                  30% tactical sleeve of Core Index / Cash–T-Bills traded in
+                  the 401(k) / Roth.
                 </li>
                 <li>Continuous DCA; no market-timing of the core.</li>
               </ul>
@@ -398,8 +401,8 @@ export default function PlaybookPage() {
               <strong>Strategy B — Pure Chan Capital Management</strong>
               <ul style={{ paddingLeft: 18, marginTop: 6 }}>
                 <li>
-                  Full adherence to the Strict Weekly 3rd Sell exit into{" "}
-                  <span className="mono">SGOV</span>.
+                  Full adherence to the Strict Weekly 3rd Sell exit into Cash /
+                  T-Bills (T-Bills/MM/<span className="mono">SGOV</span>).
                 </li>
                 <li>
                   Pause equity DCA to stockpile cash for major bottoms.
@@ -423,9 +426,8 @@ export default function PlaybookPage() {
             <div>
               <strong>Non-Taxable (401(k) / Roth IRA)</strong>
               <p className="muted" style={{ marginTop: 4 }}>
-                Route all high-frequency <strong>Daily</strong>{" "}
-                <span className="mono">SPY</span>/<span className="mono"> SGOV</span>{" "}
-                swings and all individual stock trades here.
+                Route all high-frequency <strong>Daily</strong> Core Index /
+                Cash–T-Bills swings and all individual stock trades here.
               </p>
             </div>
             <div>
@@ -439,12 +441,12 @@ export default function PlaybookPage() {
             <strong>4-Step Defensive Waterfall (when reducing risk)</strong>
             <ol style={{ paddingLeft: 20, marginTop: 6, fontSize: 13 }}>
               <li>
-                Shift tax-advantaged accounts (401(k) / Roth IRA) to{" "}
-                <span className="mono">SGOV</span> first.
+                Shift tax-advantaged accounts (401(k) / Roth IRA) to Cash /
+                T-Bills first.
               </li>
               <li>
-                Turn off DRIP in Taxable and route dividends + new cash to{" "}
-                <span className="mono">SGOV</span>.
+                Turn off DRIP in Taxable and route dividends + new cash to Cash
+                / T-Bills.
               </li>
               <li>
                 If trimming Taxable, use Specific ID (long-term high-cost lots)

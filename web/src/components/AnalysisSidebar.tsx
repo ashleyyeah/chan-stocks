@@ -40,7 +40,8 @@ function fmtPrice(v: number | null | undefined): string {
   return v == null || !Number.isFinite(v) ? "—" : v.toFixed(2);
 }
 
-function fmtTimestamp(iso: string): string {
+function fmtTimestamp(iso: string | undefined): string {
+  if (!iso) return "—";
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
@@ -95,7 +96,9 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
       const res = await generateMorningReport({
         sync: false,
         llm_provider: llmMode,
-        generate_charts_for: "none",
+        // Render annotated charts only for tickers with an actionable radar
+        // status or a developing divergence — keeps the fast path quick.
+        generate_charts_for: "alerts_only",
       });
       setReport(res);
       setReportOpen(true);

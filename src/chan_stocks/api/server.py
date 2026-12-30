@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -15,7 +16,7 @@ import pandas as pd
 import yfinance as yf
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from chan_stocks.auth.google import GoogleCodeExchanger
@@ -53,6 +54,7 @@ logger = logging.getLogger(__name__)
 Timeframe = Literal["1Week", "1Day", "1Hour"]
 
 _REPORT_FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_morning_report\.md$")
+_CHART_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.png$")
 
 SymbolSearcher = Callable[[str, int], list[dict[str, str]]]
 
@@ -900,6 +902,31 @@ def create_app(
                     )
         return {"reports": reports}
 
+    @app.get("/api/reports/charts/{filename}")
+    def get_report_chart(
+        filename: str,
+        current_user: User = Depends(get_current_user),
+    ) -> FileResponse:
+        """Serve one annotated chart PNG attached to a saved Morning Report.
+
+        Registered BEFORE `/api/reports/{report_ref}` so the two-segment
+        `/charts/` path always wins the route match. Filenames are validated
+        against a strict allowlist regex and the resolved path must stay inside
+        the reporting output directory (no traversal, no absolute escapes).
+        """
+        if not _CHART_FILENAME_RE.match(filename):
+            raise HTTPException(status_code=400, detail="Invalid chart filename.")
+        out_dir = Path(config.reporting.output_dir)
+        resolved_root = out_dir.resolve()
+        # Charts normally live in <output_dir>/charts/, but fall back to the
+        # output directory root for reports stored directly there.
+        candidates = (out_dir / "charts" / filename, out_dir / filename)
+        for candidate in candidates:
+            resolved = candidate.resolve()
+            if resolved.is_file() and resolved.is_relative_to(resolved_root):
+                return FileResponse(resolved, media_type="image/png")
+        raise HTTPException(status_code=404, detail="Chart image not found.")
+
     @app.get("/api/reports/{report_ref}")
     def get_report(
         report_ref: str,
@@ -915,6 +942,7 @@ def create_app(
                 "chartlist_name": r.chartlist_name,
                 "provider_used": r.provider_used,
                 "markdown": r.markdown,
+                "payload": r.payload or None,
             }
 
         # Legacy local-dev disk fallback for the implicit local admin only.
@@ -925,10 +953,19 @@ def create_app(
             path = Path(config.reporting.output_dir) / report_ref
             if not path.is_file():
                 raise HTTPException(status_code=404, detail="Report not found.")
+            # Companion deterministic JSON snapshot powers the Visual Digest.
+            payload: dict | None = None
+            json_path = Path(config.reporting.output_dir) / f"{m.group(1)}_analysis.json"
+            if json_path.is_file():
+                try:
+                    payload = json.loads(json_path.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, OSError):
+                    payload = None
             return {
                 "filename": report_ref,
                 "date": m.group(1),
                 "markdown": path.read_text(encoding="utf-8"),
+                "payload": payload,
             }
 
         # Strictly hides other tenants' reports (and bogus refs) behind a 404.

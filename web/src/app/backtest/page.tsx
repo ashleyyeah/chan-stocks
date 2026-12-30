@@ -548,9 +548,9 @@ export default function BacktestPage() {
             ))}
           </div>
 
-          {/* SGOV cash yield */}
+          {/* Cash / T-Bills yield (T-Bills, money market, or SGOV-like ETF) */}
           <label className="muted" style={{ fontSize: 12 }}>
-            SGOV Yield
+            Cash Yield
           </label>
           <div className="seg-control">
             {SGOV_OPTIONS.map((opt) => (
@@ -908,7 +908,7 @@ export default function BacktestPage() {
             </span>{" "}
             <span className="muted" style={{ fontSize: 12.5 }}>
               ({report.start_date} → {report.end_date}) ·{" "}
-              {report.bars_evaluated} evaluation points · SGOV{" "}
+              {report.bars_evaluated} evaluation points · Cash / T-Bills{" "}
               {(report.sgov_annual_yield * 100).toFixed(1)}%
             </span>{" "}
             {dcaActive && (
@@ -1028,7 +1028,8 @@ export default function BacktestPage() {
           <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
             Highest Sharpe and lowest Max Drawdown highlighted in green. Zero
             lookahead: each evaluation point only uses data available at that
-            bar; cash parked in SGOV accrues the configured annual yield.
+            bar; cash parked in T-Bills / money market funds (e.g., SGOV)
+            accrues the configured Cash Yield.
             {dcaActive &&
               " In paycheck DCA mode, CAGR is time-weighted (deposit-free NAV) while XIRR is the money-weighted return on all contributed capital."}
           </p>

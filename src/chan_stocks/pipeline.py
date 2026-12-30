@@ -37,10 +37,20 @@ from chan_stocks.reporting import (
 logger = logging.getLogger(__name__)
 
 
+def _has_developing_divergence(*chan_analyses: object | None) -> bool:
+    """True when any timeframe has a developing MACD divergence warning."""
+    for chan in chan_analyses:
+        developing = getattr(chan, "developing_stroke", None)
+        if developing is not None and getattr(developing, "developing_divergence", None) is not None:
+            return True
+    return False
+
+
 def _should_generate_chart(
     config: AppConfig,
     directive_radar_status: str,
     generate_chart: bool | None,
+    has_developing_divergence: bool = False,
 ) -> bool:
     """Resolve chart generation: explicit flag wins, else config policy."""
     if generate_chart is not None:
@@ -50,8 +60,10 @@ def _should_generate_chart(
         return True
     if policy == "none":
         return False
-    # alerts_only
-    return directive_radar_status != "No Signal"
+    # alerts_only: Actionable Signal / Watchpoint Test radars get annotated
+    # screenshots, and so do developing Weekly/Daily MACD divergence warnings
+    # (they are early warning signs even before a radar status flips).
+    return directive_radar_status != "No Signal" or has_developing_divergence
 
 
 def analyze_ticker(
@@ -169,7 +181,12 @@ def analyze_ticker(
     # Optional chart rendering (Daily + Weekly StockCharts-style PNGs).
     chart_path: str | None = None
     weekly_chart_path: str | None = None
-    if _should_generate_chart(config, directive.radar_status, generate_chart):
+    if _should_generate_chart(
+        config,
+        directive.radar_status,
+        generate_chart,
+        has_developing_divergence=_has_developing_divergence(weekly_chan, daily_chan),
+    ):
         if daily_df.empty:
             logger.warning("No daily bars for %s; skipping chart generation", symbol)
         else:
