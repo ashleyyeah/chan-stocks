@@ -10,9 +10,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import MarkdownView from "@/components/MarkdownView";
 import {
+  deleteSubscription,
+  fetchAuthMe,
+  fetchChartLists,
   fetchReportContent,
   fetchReports,
+  fetchSubscriptions,
   generateMorningReport,
+  upsertSubscription,
+  type EmailSubscriptionItem,
   type SavedReportContent,
   type SavedReportMeta,
 } from "@/lib/api";
@@ -29,6 +35,9 @@ function filenameFromReportPath(reportPath: string): string {
   const base = reportPath.split("/").pop() ?? "";
   return base;
 }
+
+/** Placeholder local-dev account email — never used as a subscription recipient. */
+const LOCAL_DEFAULT_USER_EMAIL = "local@chan-stocks.local";
 
 export default function ReportsPage() {
   // ---------- archive list ----------
@@ -49,6 +58,17 @@ export default function ReportsPage() {
 
   // ---------- copy confirmation ----------
   const [copied, setCopied] = useState(false);
+
+  // ---------- email subscriptions ----------
+  const [chartlistNames, setChartlistNames] = useState<string[]>([]);
+  const [subscriptions, setSubscriptions] = useState<EmailSubscriptionItem[]>([]);
+  const [subLoading, setSubLoading] = useState(true);
+  const [subError, setSubError] = useState<string | null>(null);
+  const [subWatchlist, setSubWatchlist] = useState("");
+  const [subEmail, setSubEmail] = useState("");
+  const [subMode, setSubMode] = useState<LlmMode>("template");
+  const [subTime, setSubTime] = useState("07:00");
+  const [subSaving, setSubSaving] = useState(false);
 
   const loadReports = useCallback(async (): Promise<SavedReportMeta[]> => {
     setListLoading(true);
@@ -75,6 +95,86 @@ export default function ReportsPage() {
       });
     })();
   }, [loadReports]);
+
+  // Mount: load watchlists + subscriptions for the email subscription card.
+  const loadSubscriptions = useCallback(async () => {
+    setSubLoading(true);
+    setSubError(null);
+    try {
+      const [listsRes, subsRes] = await Promise.all([
+        fetchChartLists(),
+        fetchSubscriptions(),
+      ]);
+      setChartlistNames(listsRes.chartlists.map((c) => c.name));
+      setSubscriptions(subsRes.subscriptions);
+      setSubWatchlist((prev) =>
+        prev || listsRes.chartlists[0]?.name || "",
+      );
+    } catch (err) {
+      setSubError(
+        err instanceof Error ? err.message : "failed to load subscriptions",
+      );
+    } finally {
+      setSubLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSubscriptions();
+    // Default the recipient email to the signed-in user's real email.
+    void fetchAuthMe()
+      .then((me) => {
+        if (me.user && me.user.email !== LOCAL_DEFAULT_USER_EMAIL) {
+          setSubEmail((prev) => prev || me.user!.email);
+        }
+      })
+      .catch(() => {
+        /* auth optional locally: keep the email field empty */
+      });
+  }, [loadSubscriptions]);
+
+  const onSubscribe = async () => {
+    setSubSaving(true);
+    setSubError(null);
+    try {
+      await upsertSubscription({
+        recipient_email: subEmail.trim() || undefined,
+        chartlist_name: subWatchlist || undefined,
+        llm_mode: subMode,
+        schedule_time: subTime || "07:00",
+        enabled: true,
+      });
+      await loadSubscriptions();
+    } catch (err) {
+      setSubError(err instanceof Error ? err.message : "subscribe failed");
+    } finally {
+      setSubSaving(false);
+    }
+  };
+
+  const onToggleSubscription = async (sub: EmailSubscriptionItem) => {
+    try {
+      await upsertSubscription({
+        recipient_email: sub.recipient_email,
+        chartlist_name: sub.chartlist_name,
+        enabled: !sub.enabled,
+        llm_mode: sub.llm_mode,
+        schedule_time: sub.schedule_time,
+      });
+      await loadSubscriptions();
+    } catch (err) {
+      setSubError(err instanceof Error ? err.message : "update failed");
+    }
+  };
+
+  const onDeleteSubscription = async (id: string) => {
+    try {
+      await deleteSubscription(id);
+      await loadSubscriptions();
+    } catch (err) {
+      setSubError(err instanceof Error ? err.message : "delete failed");
+    }
+  };
 
   // Fetch one report's content (used by the selection effect and Retry).
   const loadContent = useCallback(async (filename: string) => {
@@ -223,6 +323,145 @@ export default function ReportsPage() {
           <p style={{ color: "var(--down)", fontSize: 13, marginTop: 10 }}>
             {generateError}
           </p>
+        )}
+      </div>
+
+      {/* ================= Morning Report Email Subscriptions ================= */}
+      <div className="card">
+        <div className="card-title">Morning Report Email Subscriptions</div>
+
+        {!subLoading && (
+          <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="muted" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                Watchlist
+              </span>
+              <select
+                className="input"
+                value={subWatchlist}
+                onChange={(e) => setSubWatchlist(e.target.value)}
+              >
+                {chartlistNames.length === 0 && <option value="">—</option>}
+                {chartlistNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="muted" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                Recipient Email
+              </span>
+              <input
+                className="input"
+                type="email"
+                placeholder="you@example.com"
+                value={subEmail}
+                onChange={(e) => setSubEmail(e.target.value)}
+                style={{ minWidth: 220 }}
+              />
+            </label>
+
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="muted" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                Generator Mode
+              </span>
+              <select
+                className="input"
+                value={subMode}
+                onChange={(e) => setSubMode(e.target.value as LlmMode)}
+              >
+                <option value="template">Template</option>
+                <option value="auto">Local LLM / Auto</option>
+              </select>
+            </label>
+
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="muted" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                Schedule Time (ET)
+              </span>
+              <input
+                className="input"
+                type="time"
+                value={subTime}
+                onChange={(e) => setSubTime(e.target.value)}
+              />
+            </label>
+
+            <button
+              className="btn primary"
+              disabled={subSaving || !subWatchlist}
+              onClick={() => void onSubscribe()}
+              style={{ alignSelf: "flex-end" }}
+            >
+              {subSaving ? "Saving…" : "Subscribe"}
+            </button>
+          </div>
+        )}
+
+        {subError && (
+          <p style={{ color: "var(--down)", fontSize: 13, marginTop: 10 }}>
+            {subError}
+          </p>
+        )}
+
+        {!subLoading && subscriptions.length === 0 && !subError && (
+          <p className="muted" style={{ fontSize: 12.5, marginTop: 12 }}>
+            No subscriptions yet. Reports are delivered on weekdays before the
+            market opens; every email includes a 1-click unsubscribe link.
+          </p>
+        )}
+
+        {!subLoading && subscriptions.length > 0 && (
+          <div className="stack" style={{ gap: 0, marginTop: 12 }}>
+            {subscriptions.map((sub) => (
+              <div
+                key={sub.id}
+                className="row"
+                style={{
+                  gap: 10,
+                  padding: "8px 0",
+                  borderTop: "1px solid var(--line-soft)",
+                }}
+              >
+                <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                  {sub.chartlist_name}
+                </span>
+                <span className="muted" style={{ fontSize: 12.5 }}>
+                  {sub.recipient_email} · {sub.llm_mode} · {sub.schedule_time} ET
+                </span>
+                <span
+                  className={`badge ${sub.enabled ? "up" : "neutral"}`}
+                  title={
+                    sub.last_sent_at
+                      ? `Last sent: ${sub.last_sent_at.slice(0, 16).replace("T", " ")}`
+                      : undefined
+                  }
+                >
+                  {sub.enabled ? "Active" : "Paused"}
+                </span>
+                <span className="header-spacer" />
+                <button
+                  className="btn"
+                  onClick={() => void onToggleSubscription(sub)}
+                >
+                  {sub.enabled ? "Pause" : "Resume"}
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => void onDeleteSubscription(sub.id)}
+                >
+                  Delete
+                </button>
+              </div>
+            ))}
+            <p className="muted" style={{ fontSize: 11.5, marginTop: 8 }}>
+              Deliveries run on weekdays pre-market (Eastern Time). Each email
+              contains a 1-click unsubscribe link.
+            </p>
+          </div>
         )}
       </div>
 

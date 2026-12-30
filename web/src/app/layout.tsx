@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import AccountMenu from "@/components/AccountMenu";
 import HeaderNav from "@/components/HeaderNav";
 import ThemeToggle from "@/components/ThemeToggle";
 import "./globals.css";
@@ -31,6 +32,7 @@ export default function RootLayout({
             <span className="header-title">Chan Theory Lab</span>
             <HeaderNav />
             <span className="header-spacer" />
+            <AccountMenu />
             <ThemeToggle />
           </header>
           <main className="main-content">{children}</main>

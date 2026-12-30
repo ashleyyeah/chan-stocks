@@ -387,6 +387,8 @@ export interface ChartListsResponse {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
+    // Always send the HttpOnly `chan_session` cookie for multi-user sessions.
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
@@ -592,6 +594,164 @@ export interface SavedReportMeta {
   has_html: boolean;
   has_json: boolean;
   size_bytes: number;
+  /** DB-backed reports expose the row id (== filename); disk legacy rows omit it. */
+  id?: string;
+  chartlist_name?: string;
+  provider_used?: string;
+}
+
+// ---------- Auth (multi-user, HttpOnly cookie sessions) ----------
+
+/** Event name broadcast on `window` after login/logout/register so the UI refreshes. */
+export const AUTH_CHANGE_EVENT = "chan-auth-change";
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  display_name: string;
+  role: "admin" | "member" | string;
+  has_password: boolean;
+  has_google: boolean;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  auth_required: boolean;
+  google_oauth_enabled: boolean;
+  is_first_user: boolean;
+  user: AuthUser | null;
+}
+
+export function fetchAuthMe(): Promise<AuthMeResponse> {
+  return request<AuthMeResponse>("/api/auth/me");
+}
+
+export function loginWithPassword(
+  email: string,
+  password: string,
+): Promise<{ user: AuthUser }> {
+  return request<{ user: AuthUser }>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export function registerWithPassword(body: {
+  email: string;
+  password: string;
+  display_name?: string;
+  invite_code?: string;
+}): Promise<{ user: AuthUser }> {
+  return request<{ user: AuthUser }>("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({
+      email: body.email,
+      password: body.password,
+      display_name: body.display_name ?? "",
+      invite_code: body.invite_code ?? "",
+    }),
+  });
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+}
+
+/** Absolute URL of the backend's Google OAuth start endpoint (full-page redirect). */
+export function getGoogleOAuthStartUrl(inviteCode?: string): string {
+  const base = `${getApiBaseUrl()}/api/auth/google/start`;
+  return inviteCode ? `${base}?invite_code=${encodeURIComponent(inviteCode)}` : base;
+}
+
+// ---------- Admin invite codes ----------
+
+export interface InviteCodeItem {
+  code: string;
+  created_by_user_id: string | null;
+  max_uses: number;
+  uses_count: number;
+  expires_at: string | null;
+  created_at: string | null;
+}
+
+export function fetchInvites(): Promise<{ invites: InviteCodeItem[] }> {
+  return request<{ invites: InviteCodeItem[] }>("/api/admin/invites");
+}
+
+export function createInvite(opts: {
+  max_uses?: number;
+  expires_in_days?: number | null;
+} = {}): Promise<InviteCodeItem> {
+  return request<InviteCodeItem>("/api/admin/invites", {
+    method: "POST",
+    body: JSON.stringify({
+      max_uses: opts.max_uses ?? 1,
+      expires_in_days: opts.expires_in_days === undefined ? 7 : opts.expires_in_days,
+    }),
+  });
+}
+
+// ---------- Per-user settings ----------
+
+export interface UserSettingsData {
+  strategy_mode: "strategy_a" | "strategy_b";
+  max_individual_stock_pct: number;
+  strict_weekly_sell3_filter: boolean;
+  /** Stored as a fraction (0.00..0.05) but displayed/edited as a percentage (0..5). */
+  overlap_tolerance_pct: number;
+  divergence_area_threshold: number;
+  allow_reclaim_buy2: boolean;
+  theme: "light" | "dark";
+  indicator_settings: Record<string, unknown>;
+}
+
+export function fetchUserSettings(): Promise<UserSettingsData> {
+  return request<UserSettingsData>("/api/settings");
+}
+
+export function updateUserSettings(
+  patch: Partial<UserSettingsData>,
+): Promise<UserSettingsData> {
+  return request<UserSettingsData>("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify(patch),
+  });
+}
+
+// ---------- Email subscriptions ----------
+
+export interface EmailSubscriptionItem {
+  id: string;
+  chartlist_name: string;
+  recipient_email: string;
+  enabled: boolean;
+  llm_mode: "template" | "auto";
+  schedule_time: string;
+  last_sent_at: string | null;
+}
+
+export function fetchSubscriptions(): Promise<{ subscriptions: EmailSubscriptionItem[] }> {
+  return request<{ subscriptions: EmailSubscriptionItem[] }>("/api/subscriptions");
+}
+
+export function upsertSubscription(body: {
+  recipient_email?: string;
+  chartlist_name?: string;
+  enabled?: boolean;
+  llm_mode?: "template" | "auto";
+  schedule_time?: string;
+}): Promise<EmailSubscriptionItem> {
+  return request<EmailSubscriptionItem>("/api/subscriptions", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteSubscription(id: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(
+    `/api/subscriptions/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
 }
 
 export interface SavedReportContent {
