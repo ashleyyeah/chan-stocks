@@ -463,8 +463,31 @@ def detect_zhongshus(
                     upgraded=upgraded,
                 )
             )
-            # Advance past the leaving stroke so the next Zhongshu has its own entering stroke
-            i = end_idx + 2
+            # Advance to the start of the next Zhongshu. Normally `end_idx + 1` is the
+            # leaving stroke (and entering stroke of the next Zhongshu), so we start at
+            # `end_idx + 2`. However, when `strokes[end_idx]` ITSELF already broke outside
+            # [ZD, ZG] and `strokes[end_idx + 1]` failed to re-enter [ZD, ZG], `end_idx`
+            # already served as the leaving/entering stroke and `end_idx + 1` is the first
+            # core stroke of the next Zhongshu (textbook Lesson 20/21).
+            next_idx = end_idx + 1
+            if next_idx < n:
+                s_end = strokes[end_idx]
+                s_next = strokes[next_idx]
+                already_left_below = (
+                    s_end.direction == "down"
+                    and s_end.low < zd
+                    and s_next.direction == "up"
+                    and (s_next.high <= zd_resistance if overlap_tolerance_pct > 0 else s_next.high < zd)
+                )
+                already_left_above = (
+                    s_end.direction == "up"
+                    and s_end.high > zg
+                    and s_next.direction == "down"
+                    and (s_next.low >= zg_support if overlap_tolerance_pct > 0 else s_next.low > zg)
+                )
+                i = next_idx if (already_left_below or already_left_above) else end_idx + 2
+            else:
+                i = end_idx + 2
         else:
             i += 1
 
@@ -724,14 +747,41 @@ def classify_chan_signals(
     # 2. Buy 3 (三买), Sell 3 (三卖), and symmetric Zhongshu Expansion (中枢扩展)
     emitted_signals: set[tuple[str, int]] = set()
     for zs in zhongshus:
-        leave_idx = zs.end_stroke_index + 1
-        retest_idx = zs.end_stroke_index + 2
-        if retest_idx >= len(strokes):
+        zg_support, zd_resistance = _fuzzy_bounds(zs.zg, zs.zd, overlap_tolerance_pct)
+
+        # Normally the leaving stroke is `end_stroke_index + 1` and retest is `+ 2`.
+        # If the final stroke of the Zhongshu itself already broke out of [ZD, ZG] and
+        # `end_stroke_index + 1` failed to re-enter, that pair IS the leaving/retest pair.
+        end_idx = zs.end_stroke_index
+        if end_idx + 1 >= len(strokes):
             continue
+
+        s_end = strokes[end_idx]
+        s_after = strokes[end_idx + 1]
+        end_already_left_above = (
+            s_end.direction == "up"
+            and s_end.high > zs.zg
+            and s_after.direction == "down"
+            and (s_after.low >= zg_support if overlap_tolerance_pct > 0 else s_after.low > zs.zg)
+        )
+        end_already_left_below = (
+            s_end.direction == "down"
+            and s_end.low < zs.zd
+            and s_after.direction == "up"
+            and (s_after.high <= zd_resistance if overlap_tolerance_pct > 0 else s_after.high < zs.zd)
+        )
+
+        if end_already_left_above or end_already_left_below:
+            leave_idx = end_idx
+            retest_idx = end_idx + 1
+        else:
+            leave_idx = end_idx + 1
+            retest_idx = end_idx + 2
+            if retest_idx >= len(strokes):
+                continue
 
         leaving = strokes[leave_idx]
         retest = strokes[retest_idx]
-        zg_support, zd_resistance = _fuzzy_bounds(zs.zg, zs.zd, overlap_tolerance_pct)
 
         # Buy 3: breakout above ZG with pullback holding ZG support (allowing small spike back into ZG)
         buy3_held = retest.low >= zg_support if overlap_tolerance_pct > 0 else retest.low > zs.zg

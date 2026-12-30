@@ -632,3 +632,37 @@ def test_interval_nesting_hourly_buy2_near_key_pivot() -> None:
     assert "near key pivot" in res.hourly_confirmation
     assert res.summary.startswith("Early 1H timing cue:")
     assert "Buy 2 (二买)" in res.summary
+
+
+def test_zhongshu_and_sell3_when_final_stroke_already_breaks_zd() -> None:
+    """When a Zhongshu's final stroke itself breaks below ZD and the next stroke fails
+    to re-enter ZD, that next stroke is BOTH a textbook 3rd Sell (三卖) and the first
+    core stroke of a new lower Zhongshu if followed by two overlapping strokes (UBER Weekly).
+    """
+    strokes = [
+        Stroke(index=0, direction="up", start_timestamp="2025-04-11", end_timestamp="2025-05-23",
+               start_raw_index=0, end_raw_index=6, start_price=60.63, end_price=93.60, high=93.60, low=60.63),
+        Stroke(index=1, direction="down", start_timestamp="2025-05-23", end_timestamp="2025-06-20",
+               start_raw_index=6, end_raw_index=10, start_price=93.60, end_price=82.31, high=93.60, low=82.31),
+        Stroke(index=2, direction="up", start_timestamp="2025-06-20", end_timestamp="2025-09-26",
+               start_raw_index=10, end_raw_index=24, start_price=82.31, end_price=101.99, high=101.99, low=82.31),
+        # Stroke 3 completes ZS 0 [82.31, 93.60] AND drops far below ZD=82.31 to 69.02.
+        Stroke(index=3, direction="down", start_timestamp="2025-09-26", end_timestamp="2026-02-13",
+               start_raw_index=24, end_raw_index=44, start_price=101.99, end_price=69.02, high=101.99, low=69.02),
+        # Stroke 4 rebounds to 79.23 (< 82.31 ZD) -> Sell 3 AND first stroke of ZS 1!
+        Stroke(index=4, direction="up", start_timestamp="2026-02-13", end_timestamp="2026-03-20",
+               start_raw_index=44, end_raw_index=49, start_price=69.02, end_price=79.23, high=79.23, low=69.02),
+        Stroke(index=5, direction="down", start_timestamp="2026-03-20", end_timestamp="2026-07-31",
+               start_raw_index=49, end_raw_index=68, start_price=79.23, end_price=65.41, high=79.23, low=65.41),
+        Stroke(index=6, direction="up", start_timestamp="2026-07-31", end_timestamp="2026-11-06",
+               start_raw_index=68, end_raw_index=82, start_price=65.41, end_price=72.50, high=72.50, low=65.41),
+    ]
+
+    zss = detect_zhongshus(strokes, overlap_tolerance_pct=0.01)
+    assert len(zss) == 2
+    assert zss[0].zd == 82.31 and zss[0].zg == 93.60
+    assert zss[1].start_stroke_index == 4 and zss[1].end_stroke_index == 6
+    assert zss[1].zd == 69.02 and zss[1].zg == 72.50
+
+    sigs = classify_chan_signals(strokes, zss, [], overlap_tolerance_pct=0.01)
+    assert any(s.signal_type == "sell_3" and s.stroke_index == 4 for s in sigs)
