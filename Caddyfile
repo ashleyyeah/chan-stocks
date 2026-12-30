@@ -1,0 +1,15 @@
+# Caddy reverse proxy for Chan-Stocks.
+# {$APP_DOMAIN} is interpolated from the environment (set in docker-compose.yml).
+# Caddy automatically obtains and renews TLS certificates via Let's Encrypt /
+# ZeroSSL as long as DNS for APP_DOMAIN points at this host.
+{$APP_DOMAIN:localhost} {
+    encode gzip zstd
+
+    handle /api/* {
+        reverse_proxy api:8000
+    }
+
+    handle {
+        reverse_proxy web:3000
+    }
+}

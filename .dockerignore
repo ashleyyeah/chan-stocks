@@ -1,0 +1,27 @@
+# Version control & tooling
+.git
+.gitignore
+
+# Python
+.venv
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.coverage
+*.egg-info
+
+# Frontend
+web/node_modules
+web/.next
+web/out
+*.tsbuildinfo
+
+# Local data, secrets, and generated outputs (never bake into images)
+.env
+config.yaml
+data/
+reports/
+*.db
+*.sqlite
+*.sqlite3

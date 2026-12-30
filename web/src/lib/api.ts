@@ -4,6 +4,11 @@
  */
 
 export function getApiBaseUrl(): string {
+  // "same-origin": served behind a reverse proxy (Caddy in docker-compose)
+  // that routes /api/* to the FastAPI backend, so relative URLs just work.
+  if (process.env.NEXT_PUBLIC_API_URL === "same-origin") {
+    return "";
+  }
   if (process.env.NEXT_PUBLIC_API_URL) {
     return process.env.NEXT_PUBLIC_API_URL;
   }

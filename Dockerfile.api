@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1
+# FastAPI backend image for Chan-Stocks (production).
+FROM python:3.12-slim
+
+# curl is used by the compose healthcheck; uv installs deps reproducibly from uv.lock.
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+
+# Dependency manifest first so the layer caches until deps change.
+COPY pyproject.toml uv.lock README.md ./
+COPY alembic.ini ./
+COPY migrations/ ./migrations/
+COPY config.example.yaml ./
+COPY src/ ./src/
+
+RUN uv sync --frozen --no-dev
+
+# Runtime dirs: /app/data holds the shared SQLite OHLCV cache (market_data.db),
+# /app/reports holds generated report artifacts.
+RUN mkdir -p /app/data /app/reports \
+    && useradd --create-home --shell /usr/sbin/nologin appuser \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
+EXPOSE 8000
+
+# Apply pending Alembic migrations, then serve the API behind the reverse proxy.
+# --proxy-headers + forwarded-allow-ips trust X-Forwarded-* from Caddy so
+# Secure session cookies and client IPs resolve correctly.
+CMD ["sh", "-c", "uv run --no-sync alembic upgrade head && uv run --no-sync uvicorn chan_stocks.api.server:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips=\"*\""]
