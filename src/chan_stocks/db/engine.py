@@ -11,9 +11,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 
 def _sqlite_file_path(database_url: str) -> str | None:
-    """Return the on-disk file path for a SQLite URL, or ``None`` for :memory:."""
+    """Return the on-disk file path for a SQLite URL, or ``None`` for :memory:.
+
+    Mirrors SQLAlchemy's URL semantics: ``sqlite:///foo.db`` is relative to the
+    cwd while ``sqlite:////foo.db`` is absolute, so exactly one leading slash is
+    stripped (two slashes mean an absolute path and are kept).
+    """
     rest = re.sub(r"^sqlite(?:\+[a-z0-9_]+)?://", "", database_url)
     rest = rest.split("?", 1)[0].split("#", 1)[0]
+    if rest.startswith("/") and not rest.startswith("//"):
+        rest = rest[1:]
     if not rest or rest == ":memory:":
         return None
     return rest

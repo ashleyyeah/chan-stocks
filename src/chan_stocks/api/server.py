@@ -17,6 +17,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from chan_stocks.auth.google import GoogleCodeExchanger
+from chan_stocks.auth.router import build_auth_dependencies, build_auth_router
 from chan_stocks.backtest import run_walk_forward_backtest
 from chan_stocks.config import (
     AppConfig,
@@ -33,6 +35,8 @@ from chan_stocks.data import (
 )
 from chan_stocks.data.base import StoredTimeframe
 from chan_stocks.data.chartlists import ChartList, ChartListStore
+from chan_stocks.db.engine import create_db_engine, create_session_factory, init_db
+from chan_stocks.db.repository import AppRepository
 from chan_stocks.indicators import (
     IndicatorParams,
     compute_all_indicators,
@@ -173,6 +177,9 @@ def _is_stale(df: pd.DataFrame, source_tf: Timeframe, now: datetime) -> bool:
     return latest_ts.date() < _last_completed_weekday(now.date())
 
 
+_DEFAULT_DATABASE_URL = "sqlite:///data/chan_app.db"
+
+
 def create_app(
     config: AppConfig | None = None,
     env: EnvSettings | None = None,
@@ -181,8 +188,11 @@ def create_app(
     auto_sync: bool = True,
     sync_cooldown_seconds: float = 300.0,
     symbol_searcher: SymbolSearcher | None = None,
+    repo: AppRepository | None = None,
+    google_exchanger: GoogleCodeExchanger | None = None,
 ) -> FastAPI:
     """Build the Chan-Stocks FastAPI application with injected dependencies."""
+    _store_provided = store is not None
     config = config or load_app_config()
     env = env or load_env_settings()
     store = store or MarketDataStore(config.data.db_path)
@@ -281,13 +291,44 @@ def create_app(
             _last_sync_at[sym] = time.monotonic()
             return store.load_bars(sym, source_tf)
 
+    # --- Multi-user application database (Chunk 13) -------------------------
+    # An explicit repo wins; otherwise derive one from env.database_url. When a
+    # store was injected (tests pointing at a tmp dir) and the URL is still the
+    # dev default, keep the app DB next to it so each test gets an isolated DB.
+    active_repo = repo
+    if active_repo is None:
+        db_url = env.database_url
+        if _store_provided and db_url == _DEFAULT_DATABASE_URL:
+            db_url = f"sqlite:///{store.db_path.parent / 'chan_app.db'}"
+        engine = create_db_engine(db_url)
+        init_db(engine)
+        active_repo = AppRepository(create_session_factory(engine))
+
     app = FastAPI(title="Chan-Stocks API", version="0.1.0")
+    app.state.repo = active_repo
+    app.state.auth_deps = build_auth_dependencies(active_repo, env)
+    # Cookie-capable CORS: explicit origins (plus a localhost/Tailscale/LAN regex)
+    # instead of "*", because credentialed requests reject wildcard origins.
+    _allowed_origins = list(
+        dict.fromkeys(
+            [
+                env.frontend_base_url.rstrip("/"),
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+            ]
+        )
+    )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=_allowed_origins,
+        allow_origin_regex=(
+            r"^https?://(localhost|127\.0\.0\.1|100\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?$"
+        ),
         allow_methods=["*"],
         allow_headers=["*"],
+        allow_credentials=True,
     )
+    app.include_router(build_auth_router(active_repo, env, google_exchanger=google_exchanger))
 
     def _load_tf_df(
         symbol: str,

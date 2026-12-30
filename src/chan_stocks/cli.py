@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from chan_stocks.backtest import run_walk_forward_backtest
@@ -153,6 +154,25 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="as_json",
         help="Print the full BacktestReport as JSON.",
+    )
+
+    # --- create-invite: admin registration invite code ---
+    invite_parser = subparsers.add_parser(
+        "create-invite",
+        help="Create a self-registration invite code and print it.",
+    )
+    invite_parser.add_argument(
+        "--max-uses",
+        type=int,
+        default=1,
+        dest="max_uses",
+        help="Number of registrations the invite allows (default: 1).",
+    )
+    invite_parser.add_argument(
+        "--days",
+        type=int,
+        default=7,
+        help="Days until the invite expires (default: 7).",
     )
 
     # --- analyze: single ticker ---
@@ -371,6 +391,26 @@ def _cmd_analyze(args: argparse.Namespace, config_path: str | None) -> int:
     return 0
 
 
+def _cmd_create_invite(args: argparse.Namespace) -> int:
+    """Create an invite code directly in the application database (admin bootstrap)."""
+    from chan_stocks.db.engine import create_db_engine, create_session_factory, init_db
+    from chan_stocks.db.repository import AppRepository
+
+    env = load_env_settings()
+    engine = create_db_engine(env.database_url)
+    init_db(engine)
+    repo = AppRepository(create_session_factory(engine))
+
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(days=args.days)
+        if args.days is not None
+        else None
+    )
+    invite = repo.create_invite(None, max_uses=args.max_uses, expires_at=expires_at)
+    print(invite.code)
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace, config_path: str | None) -> int:
     import uvicorn
 
@@ -410,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_backtest(args, args.config)
         if args.command == "serve":
             return _cmd_serve(args, args.config)
+        if args.command == "create-invite":
+            return _cmd_create_invite(args)
         if args.command == "mcp":
             run_mcp_server(config_path=args.config, transport=args.transport)
             return 0
