@@ -32,8 +32,10 @@ export default function RootLayout({
             <span className="header-title">Chan Theory Lab</span>
             <HeaderNav />
             <span className="header-spacer" />
-            <AccountMenu />
-            <ThemeToggle />
+            <div className="header-actions">
+              <AccountMenu />
+              <ThemeToggle />
+            </div>
           </header>
           <main className="main-content">{children}</main>
         </div>

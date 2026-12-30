@@ -218,6 +218,12 @@ input {
   flex: 1;
 }
 
+.header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .topbar-action {
   background: var(--fill);
   border: 1px solid transparent;
@@ -229,11 +235,15 @@ input {
   font-weight: 500;
   padding: 6px 12px;
   white-space: nowrap;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background 150ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .topbar-action:hover {
   background: var(--fill-hover);
+  text-decoration: none;
 }
 
 .main-content {
@@ -453,24 +463,60 @@ select.input:focus {
   }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 760px) {
   .grid.cols-2,
   .grid.cols-3,
   .grid.cols-4 {
     grid-template-columns: 1fr;
   }
 
+  /* Compact 2-row iOS-style header:
+     Row 1: Brand title (left) + Account & Theme controls (right)
+     Row 2: Full-width segmented navigation across all 4 routes */
   .header-bar {
-    padding: 10px 12px;
-    gap: 10px;
+    padding: 8px 12px;
+    gap: 8px 10px;
+  }
+
+  .header-title {
+    order: 1;
+  }
+
+  .header-spacer {
+    order: 2;
+  }
+
+  .header-actions {
+    order: 3;
+    gap: 6px;
+  }
+
+  .nav-tabs {
+    order: 4;
+    flex: 1 0 100%;
+    display: flex;
+    width: 100%;
+  }
+
+  .nav-tab {
+    flex: 1;
+    justify-content: center;
+    padding: 5px 4px;
+    min-height: 32px;
+    font-size: 13px;
+  }
+
+  .topbar-action {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
+    max-width: 108px;
   }
 
   .main-content {
     padding: 12px 12px 24px;
   }
 
-  .nav-tab,
-  .topbar-action,
   .btn,
   .input,
   select.input,

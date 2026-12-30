@@ -54,9 +54,12 @@ export default function AccountMenu() {
   if (!me) return null;
 
   if (me.authenticated && me.user) {
-    const label = me.user.display_name || me.user.email.split("@")[0];
+    const isImplicitLocal = me.user.email === "local@chan-stocks.local";
+    const label = isImplicitLocal
+      ? "Account"
+      : me.user.display_name || me.user.email.split("@")[0];
     return (
-      <Link href="/account" className="topbar-action">
+      <Link href="/account" className="topbar-action" title={me.user.email}>
         {label}
       </Link>
     );
