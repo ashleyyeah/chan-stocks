@@ -23,15 +23,7 @@ interface WatchlistEditorProps {
   onClose: () => void;
 }
 
-const CATEGORY_TABS = [
-  "All",
-  "Core ETFs",
-  "Mega-Cap Tech",
-  "Blue Chips",
-  "Cached",
-] as const;
-
-const TICKER_RE = /^[A-Za-z][A-Za-z0-9.-]{0,9}$/;
+const TICKER_RE = /^[A-Za-z][A-Za-z0-9.=^-]{0,11}$/;
 
 export default function WatchlistEditor({
   initialName,
@@ -50,43 +42,61 @@ export default function WatchlistEditor({
 
   // ---------- ticker search / browse ----------
   const [options, setOptions] = useState<SymbolOption[]>([]);
+  const [source, setSource] = useState<"live" | "cached">("cached");
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<(typeof CATEGORY_TABS)[number]>("All");
+  const [typeFilter, setTypeFilter] = useState<string>("All");
   const [searching, setSearching] = useState(true);
 
-  // Debounced search against the backend catalog (server-side filtering).
+  // Debounced live online search against Yahoo Finance via /api/symbols/search.
   useEffect(() => {
     let cancelled = false;
     setSearching(true);
+    const trimmed = query.trim();
+    const delayMs = trimmed ? 250 : 0;
     const timer = window.setTimeout(() => {
-      searchSymbols(query)
+      searchSymbols(trimmed)
         .then((res) => {
-          if (!cancelled) setOptions(res.symbols);
+          if (!cancelled) {
+            setOptions(res.symbols);
+            setSource(res.source ?? (trimmed ? "live" : "cached"));
+            setTypeFilter("All");
+          }
         })
         .catch(() => {
-          if (!cancelled) setOptions([]);
+          if (!cancelled) {
+            setOptions([]);
+            setSource("cached");
+          }
         })
         .finally(() => {
           if (!cancelled) setSearching(false);
         });
-    }, 150);
+    }, delayMs);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
   }, [query]);
 
-  const hasCachedOptions = useMemo(
-    () => options.some((o) => o.category === "Cached"),
-    [options],
-  );
+  // Show dynamic asset-type tabs (e.g. All | Equity | ETF | Index) when live
+  // search returns more than one distinct instrument type.
+  const availableTypes = useMemo(() => {
+    const types = Array.from(
+      new Set(
+        options
+          .map((o) => o.category)
+          .filter((c) => c && c !== "Custom" && c !== "Cached"),
+      ),
+    );
+    return types.length > 1 ? ["All", ...types] : [];
+  }, [options]);
 
   const visibleOptions = useMemo(
     () =>
-      category === "All"
+      typeFilter === "All"
         ? options
-        : options.filter((o) => o.category === category),
-    [options, category],
+        : options.filter((o) => o.category === typeFilter || o.category === "Custom"),
+    [options, typeFilter],
   );
 
   // ---------- selection ----------
@@ -218,38 +228,65 @@ export default function WatchlistEditor({
         <div className="stack" style={{ gap: 8 }}>
           <input
             className="input"
-            placeholder="Search ticker or company (e.g. AAPL, Nvidia, ETF) — Enter to add"
+            placeholder="Search any stock, ETF, or index online (e.g. NVDA, Vanguard, Shopify) — Enter to add"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onSearchKeyDown}
           />
 
-          <div className="seg-control">
-            {CATEGORY_TABS.filter(
-              (c) => c !== "Cached" || hasCachedOptions,
-            ).map((c) => (
-              <button
-                key={c}
-                type="button"
-                className={category === c ? "seg-btn active" : "seg-btn"}
-                onClick={() => setCategory(c)}
-              >
-                {c}
-              </button>
-            ))}
+          <div
+            className="row"
+            style={{
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              {searching
+                ? query.trim()
+                  ? "Searching Yahoo Finance…"
+                  : "Loading cached tickers…"
+                : query.trim()
+                  ? source === "live"
+                    ? `Live results (${visibleOptions.length})`
+                    : "Offline fallback (cached tickers)"
+                  : options.length > 0
+                    ? "Cached in database — type above to search all stocks & ETFs online"
+                    : "Type a ticker or company name to search live online"}
+            </span>
+
+            {availableTypes.length > 0 && (
+              <div className="seg-control">
+                {availableTypes.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className={typeFilter === t ? "seg-btn active" : "seg-btn"}
+                    onClick={() => setTypeFilter(t)}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div
             style={{
-              maxHeight: 220,
+              maxHeight: 240,
               overflowY: "auto",
-              border: "1px solid var(--line-soft)",
+              borderWidth: 1,
+              borderStyle: "solid",
+              borderColor: "var(--line-soft)",
               borderRadius: 8,
               background: "var(--bg-sub)",
             }}
           >
             {visibleOptions.map((opt) => {
               const added = symbols.includes(opt.symbol);
+              const meta = [opt.exchange, opt.category].filter(Boolean).join(" · ");
               return (
                 <button
                   key={opt.symbol}
@@ -270,7 +307,7 @@ export default function WatchlistEditor({
                     fontSize: 13,
                   }}
                 >
-                  <span className="mono" style={{ fontWeight: 700, minWidth: 56 }}>
+                  <span className="mono" style={{ fontWeight: 700, minWidth: 64 }}>
                     {opt.symbol}
                   </span>
                   <span
@@ -285,12 +322,25 @@ export default function WatchlistEditor({
                   >
                     {opt.name}
                   </span>
+                  {meta && (
+                    <span
+                      className="muted"
+                      style={{
+                        fontSize: 11,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {meta}
+                    </span>
+                  )}
                   <span
                     style={{
                       fontSize: 12,
                       fontWeight: 600,
                       color: added ? "var(--accent)" : "var(--fg-2)",
                       whiteSpace: "nowrap",
+                      minWidth: 54,
+                      textAlign: "right",
                     }}
                   >
                     {added ? "Added ✓" : "+ Add"}
@@ -300,7 +350,13 @@ export default function WatchlistEditor({
             })}
             {visibleOptions.length === 0 && (
               <p className="muted" style={{ padding: "10px 12px", fontSize: 12, margin: 0 }}>
-                {searching ? "Searching…" : "No matching tickers."}
+                {searching
+                  ? query.trim()
+                    ? "Searching Yahoo Finance…"
+                    : "Loading…"
+                  : query.trim()
+                    ? "No matching tickers found."
+                    : "Type a ticker or company name above to search live online."}
               </p>
             )}
           </div>

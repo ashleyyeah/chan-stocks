@@ -547,35 +547,94 @@ def test_get_report_content_and_validation_errors(tmp_path: Path) -> None:
         assert resp.status_code in (400, 404)
 
 
-def test_symbols_search_returns_curated_catalog(client: TestClient) -> None:
-    """Empty query returns the curated catalog, including SPY and MSFT."""
+def test_symbols_search_empty_returns_cached_symbols(client: TestClient) -> None:
+    """Empty query returns locally cached SQLite symbols (SPY and MSFT), not a static list."""
     resp = client.get("/api/symbols/search")
     assert resp.status_code == 200
-    symbols = resp.json()["symbols"]
-    assert isinstance(symbols, list)
-    assert len(symbols) >= 40
-
+    body = resp.json()
+    assert body["source"] == "cached"
+    symbols = body["symbols"]
     by_symbol = {item["symbol"]: item for item in symbols}
-    # Curated entries are present with the expected shape.
-    assert "SPY" in by_symbol
-    assert "MSFT" in by_symbol
+    assert set(by_symbol) == {"SPY", "MSFT"}
     for item in symbols:
-        assert set(item) == {"symbol", "name", "category"}
-        assert item["category"] in {"Core ETFs", "Mega-Cap Tech", "Blue Chips"}
+        assert set(item) == {"symbol", "name", "category", "exchange"}
+        assert item["category"] == "Cached"
 
 
-def test_symbols_search_matches_by_name(client: TestClient) -> None:
-    """A lowercase company-name query matches NVDA (NVIDIA)."""
-    resp = client.get("/api/symbols/search", params={"q": "nvidia"})
+def test_symbols_search_queries_online_searcher_and_caches(tmp_path: Path) -> None:
+    """Non-empty query calls the live online searcher, merges cached matches, and caches hits."""
+    calls: list[str] = []
+
+    def fake_searcher(q: str, max_results: int) -> list[dict[str, str]]:
+        calls.append(q)
+        return [
+            {
+                "symbol": "SHOP",
+                "name": "Shopify Inc.",
+                "category": "Equity",
+                "exchange": "NYSE",
+            },
+            {
+                "symbol": "SHY",
+                "name": "iShares 1-3 Year Treasury Bond ETF",
+                "category": "ETF",
+                "exchange": "NASDAQ",
+            },
+        ]
+
+    db_path = tmp_path / "market_data.db"
+    store = MarketDataStore(db_path)
+    config = AppConfig()
+    config.data.db_path = db_path
+    config.reporting.output_dir = tmp_path / "reports"
+    app = create_app(
+        config=config,
+        store=store,
+        auto_sync=False,
+        symbol_searcher=fake_searcher,
+    )
+    test_client = TestClient(app)
+
+    r1 = test_client.get("/api/symbols/search", params={"q": "shopify"})
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["source"] == "live"
+    assert any(item["symbol"] == "SHOP" and item["exchange"] == "NYSE" for item in b1["symbols"])
+    assert calls == ["shopify"]
+
+    # Repeat case-insensitive query hits the in-memory TTL cache.
+    r2 = test_client.get("/api/symbols/search", params={"q": "SHOPIFY"})
+    assert r2.status_code == 200
+    assert r2.json()["source"] == "live"
+    assert calls == ["shopify"]
+
+
+def test_symbols_search_fallback_when_online_errors(tmp_path: Path) -> None:
+    """If the online searcher fails, /api/symbols/search still returns 200 with cached + custom."""
+    def failing_searcher(q: str, max_results: int) -> list[dict[str, str]]:
+        raise RuntimeError("network down")
+
+    db_path = tmp_path / "market_data.db"
+    store = MarketDataStore(db_path)
+    store.upsert_bars("SPY", "1Day", make_oscillating_series(n_bars=30))
+    config = AppConfig()
+    config.data.db_path = db_path
+    config.reporting.output_dir = tmp_path / "reports"
+    app = create_app(
+        config=config,
+        store=store,
+        auto_sync=False,
+        symbol_searcher=failing_searcher,
+    )
+    test_client = TestClient(app)
+
+    resp = test_client.get("/api/symbols/search", params={"q": "SPY"})
     assert resp.status_code == 200
-    symbols = resp.json()["symbols"]
-    assert any(item["symbol"] == "NVDA" for item in symbols)
+    body = resp.json()
+    assert body["source"] == "cached"
+    assert any(item["symbol"] == "SPY" for item in body["symbols"])
 
-
-def test_symbols_search_offers_custom_ticker(client: TestClient) -> None:
-    """An unknown ticker-shaped query is offered as a 'Custom' add-on option."""
-    resp = client.get("/api/symbols/search", params={"q": "ZZZZ"})
-    assert resp.status_code == 200
-    symbols = resp.json()["symbols"]
-    custom = [item for item in symbols if item["category"] == "Custom"]
+    resp_custom = test_client.get("/api/symbols/search", params={"q": "ZZZZ"})
+    assert resp_custom.status_code == 200
+    custom = [item for item in resp_custom.json()["symbols"] if item["category"] == "Custom"]
     assert any(item["symbol"] == "ZZZZ" for item in custom)

@@ -9,9 +9,10 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 import pandas as pd
+import yfinance as yf
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -42,55 +43,44 @@ Timeframe = Literal["1Week", "1Day", "1Hour"]
 
 _REPORT_FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_morning_report\.md$")
 
-# Curated ticker catalog for the dashboard's searchable ticker picker: major
-# ETFs and stocks, grouped into display categories.
-_POPULAR_SYMBOLS: list[dict[str, str]] = [
-    # Core ETFs
-    {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "category": "Core ETFs"},
-    {"symbol": "QQQ", "name": "Invesco QQQ Trust (Nasdaq 100)", "category": "Core ETFs"},
-    {"symbol": "VOO", "name": "Vanguard S&P 500 ETF", "category": "Core ETFs"},
-    {"symbol": "VTI", "name": "Vanguard Total Stock Market ETF", "category": "Core ETFs"},
-    {"symbol": "IWM", "name": "iShares Russell 2000 ETF", "category": "Core ETFs"},
-    {"symbol": "DIA", "name": "SPDR Dow Jones Industrial Average ETF", "category": "Core ETFs"},
-    {"symbol": "SGOV", "name": "iShares 0-3 Month Treasury Bond ETF", "category": "Core ETFs"},
-    {"symbol": "TLT", "name": "iShares 20+ Year Treasury Bond ETF", "category": "Core ETFs"},
-    {"symbol": "GLD", "name": "SPDR Gold Shares", "category": "Core ETFs"},
-    {"symbol": "SMH", "name": "VanEck Semiconductor ETF", "category": "Core ETFs"},
-    {"symbol": "XLK", "name": "Technology Select Sector SPDR Fund", "category": "Core ETFs"},
-    {"symbol": "XLF", "name": "Financial Select Sector SPDR Fund", "category": "Core ETFs"},
-    {"symbol": "XLE", "name": "Energy Select Sector SPDR Fund", "category": "Core ETFs"},
-    {"symbol": "XLV", "name": "Health Care Select Sector SPDR Fund", "category": "Core ETFs"},
-    # Mega-Cap Tech
-    {"symbol": "AAPL", "name": "Apple Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "MSFT", "name": "Microsoft Corp.", "category": "Mega-Cap Tech"},
-    {"symbol": "NVDA", "name": "NVIDIA Corp.", "category": "Mega-Cap Tech"},
-    {"symbol": "GOOGL", "name": "Alphabet Inc. (Class A)", "category": "Mega-Cap Tech"},
-    {"symbol": "AMZN", "name": "Amazon.com Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "META", "name": "Meta Platforms Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "TSLA", "name": "Tesla Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "AVGO", "name": "Broadcom Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "TSM", "name": "Taiwan Semiconductor Manufacturing Co.", "category": "Mega-Cap Tech"},
-    {"symbol": "AMD", "name": "Advanced Micro Devices Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "ORCL", "name": "Oracle Corp.", "category": "Mega-Cap Tech"},
-    {"symbol": "CRM", "name": "Salesforce Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "NFLX", "name": "Netflix Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "UBER", "name": "Uber Technologies Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "PLTR", "name": "Palantir Technologies Inc.", "category": "Mega-Cap Tech"},
-    {"symbol": "ADBE", "name": "Adobe Inc.", "category": "Mega-Cap Tech"},
-    # Blue Chips
-    {"symbol": "BRK-B", "name": "Berkshire Hathaway Inc. (Class B)", "category": "Blue Chips"},
-    {"symbol": "JPM", "name": "JPMorgan Chase & Co.", "category": "Blue Chips"},
-    {"symbol": "V", "name": "Visa Inc.", "category": "Blue Chips"},
-    {"symbol": "MA", "name": "Mastercard Inc.", "category": "Blue Chips"},
-    {"symbol": "COST", "name": "Costco Wholesale Corp.", "category": "Blue Chips"},
-    {"symbol": "WMT", "name": "Walmart Inc.", "category": "Blue Chips"},
-    {"symbol": "LLY", "name": "Eli Lilly and Co.", "category": "Blue Chips"},
-    {"symbol": "UNH", "name": "UnitedHealth Group Inc.", "category": "Blue Chips"},
-    {"symbol": "XOM", "name": "Exxon Mobil Corp.", "category": "Blue Chips"},
-    {"symbol": "HD", "name": "Home Depot Inc.", "category": "Blue Chips"},
-    {"symbol": "COIN", "name": "Coinbase Global Inc.", "category": "Blue Chips"},
-    {"symbol": "MSTR", "name": "MicroStrategy Inc.", "category": "Blue Chips"},
-]
+SymbolSearcher = Callable[[str, int], list[dict[str, str]]]
+
+_EXCLUDED_QUOTE_TYPES = {"OPTION", "OPTIONS"}
+
+
+def _yahoo_symbol_search(query: str, max_results: int = 15) -> list[dict[str, str]]:
+    """Live ticker/company lookup via Yahoo Finance (`yfinance.Search`)."""
+    search = yf.Search(query, max_results=max_results, news_count=0, lists_count=0)
+    quotes = getattr(search, "quotes", None) or []
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in quotes:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or "").strip()
+        if not sym or sym.upper() in seen:
+            continue
+        quote_type = str(row.get("quoteType") or "").upper()
+        type_disp = str(row.get("typeDisp") or "")
+        if quote_type in _EXCLUDED_QUOTE_TYPES or type_disp.lower() == "option":
+            continue
+        seen.add(sym.upper())
+        name = (
+            str(row.get("shortname") or "").strip()
+            or str(row.get("longname") or "").strip()
+            or sym
+        )
+        category = type_disp.strip() or (quote_type.title() if quote_type else "Equity")
+        exchange = str(row.get("exchDisp") or row.get("exchange") or "").strip()
+        results.append(
+            {
+                "symbol": sym,
+                "name": name,
+                "category": category,
+                "exchange": exchange,
+            }
+        )
+    return results
 
 
 class ReportRequest(BaseModel):
@@ -186,6 +176,7 @@ def create_app(
     provider: MarketDataProvider | None = None,
     auto_sync: bool = True,
     sync_cooldown_seconds: float = 300.0,
+    symbol_searcher: SymbolSearcher | None = None,
 ) -> FastAPI:
     """Build the Chan-Stocks FastAPI application with injected dependencies."""
     config = config or load_app_config()
@@ -198,6 +189,15 @@ def create_app(
     active_provider: MarketDataProvider | None = (
         provider if provider is not None else build_data_provider(env)
     )
+    active_symbol_searcher: SymbolSearcher | None = (
+        symbol_searcher
+        if symbol_searcher is not None
+        else (_yahoo_symbol_search if auto_sync else None)
+    )
+    _search_cache: dict[str, tuple[float, list[dict[str, str]]]] = {}
+    _search_cache_lock = threading.Lock()
+    _SEARCH_CACHE_TTL_SECONDS = 300.0
+    _SEARCH_CACHE_MAX_ENTRIES = 128
 
     # Per-symbol sync locks so concurrent requests for the same new ticker only
     # trigger a single on-demand sync.
@@ -677,13 +677,13 @@ def create_app(
 
     @app.get("/api/symbols/search")
     def search_symbols(q: str = "") -> dict:
-        """Searchable ticker catalog for the dashboard's ticker picker.
+        """Live online ticker/company search via Yahoo Finance + cached SQLite symbols.
 
-        Merges the curated `_POPULAR_SYMBOLS` list with any extra symbols already
-        cached in SQLite, then filters by `q` (case-insensitive match on symbol,
-        name, or category; exact and prefix symbol matches rank first). A query
-        that looks like a ticker but has no match yet is offered as a "Custom"
-        add-on option.
+        When `q` is empty, returns tickers already cached in SQLite so the user
+        can quickly pick recently viewed symbols without a static catalog. When
+        `q` is non-empty, runs a live online lookup (cached in-memory for 5 min),
+        merges any matching locally cached symbols, and appends a fallback
+        "Custom" ticker option if `q` looks like a ticker not yet in results.
         """
         try:
             with store._connect() as conn:
@@ -695,48 +695,77 @@ def create_app(
             logger.warning("Failed to list cached symbols for /api/symbols/search")
             cached_symbols = []
 
-        options: list[dict[str, str]] = [dict(item) for item in _POPULAR_SYMBOLS]
-        popular_syms = {item["symbol"].upper() for item in _POPULAR_SYMBOLS}
-        for sym in cached_symbols:
-            if sym.upper() not in popular_syms:
-                options.append(
+        query = q.strip()
+        if not query:
+            return {
+                "source": "cached",
+                "symbols": [
                     {
                         "symbol": sym,
                         "name": "Cached in database",
                         "category": "Cached",
+                        "exchange": "",
+                    }
+                    for sym in cached_symbols
+                ],
+            }
+
+        matches: list[dict[str, str]] = []
+        source: Literal["live", "cached"] = "cached"
+        cache_key = query.lower()
+
+        if active_symbol_searcher is not None:
+            now_mono = time.monotonic()
+            cached_hit: list[dict[str, str]] | None = None
+            with _search_cache_lock:
+                entry = _search_cache.get(cache_key)
+                if entry is not None and (now_mono - entry[0]) < _SEARCH_CACHE_TTL_SECONDS:
+                    cached_hit = list(entry[1])
+
+            if cached_hit is not None:
+                matches = cached_hit
+                source = "live"
+            else:
+                try:
+                    live_results = active_symbol_searcher(query, 15)
+                    matches = list(live_results)
+                    source = "live"
+                    with _search_cache_lock:
+                        if len(_search_cache) >= _SEARCH_CACHE_MAX_ENTRIES:
+                            oldest = next(iter(_search_cache))
+                            _search_cache.pop(oldest, None)
+                        _search_cache[cache_key] = (now_mono, list(live_results))
+                except Exception as exc:  # noqa: BLE001 - fall back cleanly if offline
+                    logger.warning("Online symbol search failed for %r: %s", query, exc)
+
+        # Merge any matching locally cached symbols not already returned online.
+        seen = {item["symbol"].upper() for item in matches}
+        qu = query.upper()
+        for sym in cached_symbols:
+            sym_u = sym.upper()
+            if sym_u not in seen and qu in sym_u:
+                seen.add(sym_u)
+                matches.append(
+                    {
+                        "symbol": sym,
+                        "name": "Cached in database",
+                        "category": "Cached",
+                        "exchange": "",
                     }
                 )
 
-        query = q.strip()
-        matches = options
-        if query:
-            qu = query.upper()
-            ql = query.lower()
-
-            def _rank(item: dict[str, str]) -> int:
-                sym_u = item["symbol"].upper()
-                if sym_u == qu:
-                    return 0
-                if sym_u.startswith(qu):
-                    return 1
-                if ql in item["name"].lower() or ql in item["category"].lower():
-                    return 2
-                return -1
-
-            matches = [item for item in options if _rank(item) >= 0]
-            matches.sort(key=_rank)
-
-        if query and re.fullmatch(r"[A-Za-z][A-Za-z0-9.-]{0,9}", query):
-            candidate = query.upper()
-            if not any(item["symbol"].upper() == candidate for item in matches):
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9.=^-]{0,11}", query):
+            candidate = qu
+            if candidate not in seen:
                 matches.append(
                     {
                         "symbol": candidate,
                         "name": "Add custom ticker",
                         "category": "Custom",
+                        "exchange": "",
                     }
                 )
-        return {"symbols": matches}
+        return {"source": source, "symbols": matches}
 
     return app
 

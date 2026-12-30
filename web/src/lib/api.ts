@@ -593,9 +593,14 @@ export interface SymbolOption {
   symbol: string;
   name: string;
   category: string;
+  exchange?: string;
 }
 
-export function searchSymbols(q = ""): Promise<{ symbols: SymbolOption[] }> {
+export function searchSymbols(
+  q = "",
+): Promise<{ symbols: SymbolOption[]; source?: "live" | "cached" }> {
   const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
-  return request<{ symbols: SymbolOption[] }>(`/api/symbols/search${qs}`);
+  return request<{ symbols: SymbolOption[]; source?: "live" | "cached" }>(
+    `/api/symbols/search${qs}`,
+  );
 }
