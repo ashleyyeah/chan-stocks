@@ -469,26 +469,46 @@ export default function PortfolioPlanner() {
             const coreFloorPct =
               state.coreFloorPct ?? (state.strategyMode === "strategy_b" ? 10 : 70);
             const rt = regimeTargetsForCoreFloor(coreFloorPct);
+            const targetTiles = [
+              {
+                label: "Weekly Uptrend",
+                equity: rt.uptrend,
+                active: plan.regime === "weekly_uptrend",
+                tone: "var(--up)",
+              },
+              {
+                label: "Consolidation (盘整)",
+                equity: rt.consolidation,
+                active: plan.regime === "weekly_zhongshu_chop",
+                tone: "var(--fg)",
+              },
+              {
+                label: "Weekly Downtrend",
+                equity: rt.downtrend,
+                active: plan.regime === "weekly_downtrend",
+                tone: "var(--down)",
+              },
+            ];
             return (
-              <div className="stack" style={{ gap: 8 }}>
+              <div className="stack" style={{ gap: 10 }}>
                 <div
                   className="row"
                   style={{ gap: 10, justifyContent: "space-between", flexWrap: "wrap" }}
                 >
-                  <span className="muted" style={{ fontSize: 12.5 }}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
                     Core Equity Floor{" "}
-                    <span style={{ opacity: 0.8 }}>
-                      (minimum equity kept even in a confirmed Weekly Downtrend)
+                    <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>
+                      — minimum equities kept untouched in a confirmed Weekly Downtrend
                     </span>
                   </span>
-                  <span className="badge neutral mono" style={{ fontSize: 11.5 }}>
-                    {rt.postureLabel} · Up {rt.uptrend}% / Chop {rt.chop}% / Down{" "}
-                    {rt.downtrend}%
+                  <span className="badge neutral" style={{ fontSize: 11.5 }}>
+                    {rt.postureLabel}
                   </span>
                 </div>
-                <div className="row" style={{ gap: 12, alignItems: "center" }}>
-                  <span className="muted mono" style={{ fontSize: 11.5 }}>
-                    0%
+
+                <div className="row" style={{ gap: 10, alignItems: "center" }}>
+                  <span className="muted" style={{ fontSize: 11.5, whiteSpace: "nowrap" }}>
+                    0% Defensive
                   </span>
                   <input
                     type="range"
@@ -506,13 +526,69 @@ export default function PortfolioPlanner() {
                     }}
                     style={{ flex: 1, accentColor: "var(--accent)", cursor: "pointer" }}
                   />
+                  <span className="muted" style={{ fontSize: 11.5, whiteSpace: "nowrap" }}>
+                    100% Never Sell
+                  </span>
                   <span
-                    className="mono"
-                    style={{ fontSize: 13, fontWeight: 700, minWidth: 42, textAlign: "right" }}
+                    className="badge neutral mono"
+                    style={{ fontSize: 12.5, fontWeight: 700, minWidth: 48, textAlign: "center" }}
                   >
                     {coreFloorPct}%
                   </span>
                 </div>
+
+                {/* 3 clear regime target callouts (active live regime highlighted) */}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+                    gap: 8,
+                  }}
+                >
+                  {targetTiles.map((tile) => (
+                    <div
+                      key={tile.label}
+                      style={{
+                        background: tile.active ? "var(--accent-soft)" : "var(--bg-sub)",
+                        borderWidth: 1,
+                        borderStyle: "solid",
+                        borderColor: tile.active ? "var(--accent)" : "var(--line-soft)",
+                        borderRadius: 8,
+                        padding: "8px 10px",
+                      }}
+                    >
+                      <div
+                        className="row"
+                        style={{ justifyContent: "space-between", gap: 6, fontSize: 11.5 }}
+                      >
+                        <span className="muted">{tile.label}</span>
+                        {tile.active && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 700,
+                              color: "var(--accent)",
+                              textTransform: "uppercase",
+                              letterSpacing: "0.03em",
+                            }}
+                          >
+                            Now
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="mono"
+                        style={{ fontSize: 13.5, fontWeight: 700, color: tile.tone, marginTop: 2 }}
+                      >
+                        {tile.equity}% Equities
+                      </div>
+                      <div className="muted mono" style={{ fontSize: 11 }}>
+                        {100 - tile.equity}% Cash / T-Bills
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
                 <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                   {CORE_FLOOR_PRESETS.map((preset) => (
                     <button

@@ -126,7 +126,7 @@ export function rsuWithholdingGapPct(bracket: FederalBracket): number {
 
 export interface RegimeTargets {
   uptrend: number;
-  chop: number;
+  consolidation: number;
   downtrend: number;
   postureLabel: string;
 }
@@ -134,16 +134,16 @@ export interface RegimeTargets {
 /**
  * Smoothly interpolate Uptrend / Consolidation / Downtrend equity targets from
  * a continuous Core Equity Floor (0..100%):
- *  - 10%  -> Up 70% / Chop 50% / Down 10%  (textbook Strategy B)
- *  - 40%  -> Up 85% / Chop 68% / Down 40%  (Balanced)
- *  - 70%  -> Up 100% / Chop 85% / Down 70% (textbook Strategy A)
- *  - 100% -> Up 100% / Chop 100% / Down 100% (Stockpile inflows only)
+ *  - 10%  -> Up 70% / Consolidation 50% / Down 10%  (textbook Strategy B)
+ *  - 40%  -> Up 85% / Consolidation 68% / Down 40%  (Balanced)
+ *  - 70%  -> Up 100% / Consolidation 85% / Down 70% (textbook Strategy A)
+ *  - 100% -> Up 100% / Consolidation 100% / Down 100% (Stockpile inflows only)
  */
 export function regimeTargetsForCoreFloor(coreFloorPct: number): RegimeTargets {
   const floor = Math.round(Math.min(100, Math.max(0, coreFloorPct)));
   const downtrend = floor;
   const uptrend = Math.min(100, Math.round(70 + Math.max(0, floor - 10) * 0.5));
-  const chop =
+  const consolidation =
     floor <= 70
       ? Math.min(
           100,
@@ -157,7 +157,7 @@ export function regimeTargetsForCoreFloor(coreFloorPct: number): RegimeTargets {
   else if (floor <= 85) postureLabel = "Growth Core + Tactical";
   else postureLabel = "Full Compounding (Pause Inflows Only)";
 
-  return { uptrend, chop, downtrend, postureLabel };
+  return { uptrend, consolidation, downtrend, postureLabel };
 }
 
 /** Live SPY target broad-equity % from the continuous Core Equity Floor. */
@@ -170,7 +170,7 @@ export function targetEquityPctForCoreFloor(
     case "weekly_uptrend":
       return t.uptrend;
     case "weekly_zhongshu_chop":
-      return t.chop;
+      return t.consolidation;
     case "weekly_downtrend":
       return t.downtrend;
   }
