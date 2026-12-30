@@ -154,12 +154,13 @@ def test_mcp_run_backtest_returns_all_variants(tmp_path: Path) -> None:
     assert result["symbol"] == "SPY"
     assert result["bars_evaluated"] > 0
     variant_names = [v["variant"] for v in result["variants"]]
-    assert len(variant_names) == 6
+    assert len(variant_names) == 7
     assert variant_names == [
         "buy_and_hold",
         "strategy_b_strict",
         "strategy_b_unfiltered",
         "strategy_b_zero_tol",
+        "strategy_b_reclaim",
         "strategy_b_high_conviction",
         "strategy_a_core_tactical",
     ]

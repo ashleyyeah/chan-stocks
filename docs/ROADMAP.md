@@ -9,8 +9,9 @@ Tracked improvement ideas for `chan-theory-lab` (beyond completed Phase 1 + Phas
   - Flag **developing MACD divergence** (current unfinished swing making a new high/low on weaker MACD area/peak than the prior same-direction stroke) *before* the fractal locks in.
 - [x] **Multi-Timeframe Signal Alignment (`1Week` → `1Day` → `1Hour`):** *(shipped)*
   - Surface `1Hour` Chan signals (`B1–B3` / `S1–S3`) in the sidebar when Daily price is near a key Weekly/Daily pivot (`ZG`, `ZD`, `POC`, `50W`/`120W`/`200W` SMA) for earlier interval-nesting entries.
-- [ ] **Buy 1 / Buy 2 Sensitivity Tuning:**
+- [x] **Buy 1 / Buy 2 Sensitivity Tuning:** *(shipped)*
   - Evaluate whether V-bottom or consolidation-bottom recoveries should optionally support configurable divergence thresholds or secondary `Buy 2` detection after structural `Zhongshu` reclaims.
+  - Shipped: `chan.divergence_area_threshold` (entering-vs-leaving Zhongshu divergence sensitivity, default 0.95) and `chan.allow_reclaim_buy2` (V-bottom / ZD-reclaim secondary Buy 2), wired through the pipeline and a new `strategy_b_reclaim` backtest variant.
 
 ## 2. Interactive Web UI & Charting
 - [x] **Crosshair Hover Values in Sub-Pane Overlays:** *(shipped)*

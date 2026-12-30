@@ -44,6 +44,7 @@ def test_default_variants_contract() -> None:
         "strategy_b_strict",
         "strategy_b_unfiltered",
         "strategy_b_zero_tol",
+        "strategy_b_reclaim",
         "strategy_b_high_conviction",
         "strategy_a_core_tactical",
     ]
@@ -53,7 +54,7 @@ def test_backtest_returns_all_variants_and_valid_metrics(v_shape_df: pd.DataFram
     report = run_walk_forward_backtest(v_shape_df, "TEST", step_days=10, warmup_bars=120)
 
     assert report.symbol == "TEST"
-    assert len(report.results) == 6
+    assert len(report.results) == 7
     assert [r.variant.name for r in report.results] == [
         v.name for v in default_backtest_variants()
     ]
@@ -143,7 +144,7 @@ def test_backtest_api_endpoint(tmp_path: Path) -> None:
     body = resp.json()
     assert body["symbol"] == "SPY"
     assert body["step_days"] == 10
-    assert len(body["results"]) == 6
+    assert len(body["results"]) == 7
     names = [r["variant"]["name"] for r in body["results"]]
     assert names == [v.name for v in default_backtest_variants()]
     for r in body["results"]:
@@ -209,13 +210,14 @@ def test_incremental_bundles_match_legacy_on_volatile_data() -> None:
         prepped["sma_200"] = df["close"].rolling(200, min_periods=200).mean()
 
         eval_indices = list(range(200, n_bars, 7))
+        variant_keys = [(0.01, False), (0.0, False), (0.01, True)]
         fast_bundles = _build_incremental_bundles(
-            df, prepped, eval_indices=eval_indices, tolerances=[0.01, 0.0]
+            df, prepped, eval_indices=eval_indices, variant_keys=variant_keys
         )
         for idx in eval_indices:
-            for tol in (0.01, 0.0):
-                fb = fast_bundles[(idx, tol)]
-                lb = _compute_snapshot_bundle_legacy(idx, df, tol)
+            for tol, reclaim in variant_keys:
+                fb = fast_bundles[(idx, tol, reclaim)]
+                lb = _compute_snapshot_bundle_legacy(idx, df, tol, allow_reclaim_buy2=reclaim)
                 for fi in range(6):
                     fd = fb[fi].model_dump()
                     ld = lb[fi].model_dump()

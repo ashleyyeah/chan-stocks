@@ -499,10 +499,20 @@ def detect_zhongshus(
 def detect_divergences(
     strokes: list[Stroke],
     zhongshus: list[Zhongshu],
+    area_threshold: float = 0.95,
 ) -> list[DivergenceSignal]:
-    """Detect Top/Bottom Divergence (顶/底背驰) by comparing entering vs leaving MACD area & peak."""
+    """Detect Top/Bottom Divergence (顶/底背驰) by comparing entering vs leaving MACD area & peak.
+
+    `area_threshold` tunes the entering-vs-leaving Zhongshu divergence sensitivity
+    (textbook default 0.95). The stricter consolidation-divergence and latest-pair
+    checks stay capped at `min(0.90, area_threshold)`, so the default behavior is
+    unchanged.
+    """
     divergences: list[DivergenceSignal] = []
     seen_leaving: set[int] = set()
+    # Consolidation-divergence / latest-pair checks keep the stricter 0.90 cap
+    # unless a tighter threshold is explicitly configured.
+    inner_threshold = min(0.90, area_threshold)
 
     for zs in zhongshus:
         enter_idx = zs.start_stroke_index - 1
@@ -522,7 +532,7 @@ def detect_divergences(
                     if peak_s.index not in seen_leaving and peak_s.high > entering.high:
                         area_ratio = peak_s.macd_area / entering.macd_area
                         peak_ratio = (peak_s.macd_peak / entering.macd_peak) if entering.macd_peak > 0 else 1.0
-                        if area_ratio < 0.90:
+                        if area_ratio < inner_threshold:
                             divergences.append(
                                 DivergenceSignal(
                                     kind="top_divergence",
@@ -544,7 +554,7 @@ def detect_divergences(
                     if trough_s.index not in seen_leaving and trough_s.low < entering.low:
                         area_ratio = trough_s.macd_area / entering.macd_area
                         peak_ratio = (trough_s.macd_peak / entering.macd_peak) if entering.macd_peak > 0 else 1.0
-                        if area_ratio < 0.90:
+                        if area_ratio < inner_threshold:
                             divergences.append(
                                 DivergenceSignal(
                                     kind="bottom_divergence",
@@ -577,7 +587,7 @@ def detect_divergences(
         peak_ratio = (leaving.macd_peak / entering.macd_peak) if entering.macd_peak > 0 else 1.0
 
         if entering.direction == "up" and leaving.high > entering.high:
-            if area_ratio < 0.95 or (area_ratio < 1.05 and peak_ratio < 0.90):
+            if area_ratio < area_threshold or (area_ratio < area_threshold + 0.10 and peak_ratio < 0.90):
                 divergences.append(
                     DivergenceSignal(
                         kind="top_divergence",
@@ -595,7 +605,7 @@ def detect_divergences(
                 )
                 seen_leaving.add(leaving.index)
         elif entering.direction == "down" and leaving.low < entering.low:
-            if area_ratio < 0.95 or (area_ratio < 1.05 and peak_ratio < 0.90):
+            if area_ratio < area_threshold or (area_ratio < area_threshold + 0.10 and peak_ratio < 0.90):
                 divergences.append(
                     DivergenceSignal(
                         kind="bottom_divergence",
@@ -625,7 +635,7 @@ def detect_divergences(
         ):
             area_ratio = latest.macd_area / prev_same.macd_area
             peak_ratio = (latest.macd_peak / prev_same.macd_peak) if prev_same.macd_peak > 0 else 1.0
-            if latest.direction == "up" and latest.high > prev_same.high and area_ratio < 0.90:
+            if latest.direction == "up" and latest.high > prev_same.high and area_ratio < inner_threshold:
                 divergences.append(
                     DivergenceSignal(
                         kind="top_divergence",
@@ -641,7 +651,7 @@ def detect_divergences(
                         peak_ratio=round(peak_ratio, 4),
                     )
                 )
-            elif latest.direction == "down" and latest.low < prev_same.low and area_ratio < 0.90:
+            elif latest.direction == "down" and latest.low < prev_same.low and area_ratio < inner_threshold:
                 divergences.append(
                     DivergenceSignal(
                         kind="bottom_divergence",
@@ -666,8 +676,14 @@ def classify_chan_signals(
     zhongshus: list[Zhongshu],
     divergences: list[DivergenceSignal],
     overlap_tolerance_pct: float = 0.0,
+    allow_reclaim_buy2: bool = False,
 ) -> list[ChanSignal]:
-    """Classify Chan Theory Buy/Sell 1-3 signals and Zhongshu Expansion."""
+    """Classify Chan Theory Buy/Sell 1-3 signals and Zhongshu Expansion.
+
+    With `allow_reclaim_buy2=True`, a V-bottom recovery that breaks below a
+    Zhongshu ZD, reclaims back above it, and holds a higher-low pullback also
+    emits a secondary Buy 2 (二买 · Reclaim Higher-Low).
+    """
     signals: list[ChanSignal] = []
 
     # 1. Buy 1 (一买) & Sell 1 (一卖) from divergences, plus Buy 2 (二买) & Sell 2 (二卖)
@@ -743,6 +759,46 @@ def classify_chan_signals(
                             details=note,
                         )
                     )
+
+    # 1b. V-bottom / Zhongshu ZD reclaim Buy 2 (allow_reclaim_buy2): a down-stroke
+    # breakdown below ZD, an up-stroke reclaim back above ZD, and a subsequent
+    # higher-low pullback that holds -> secondary Buy 2 re-entry cue.
+    buy2_strokes: set[int] = {s.stroke_index for s in signals if s.signal_type == "buy_2"}
+    if allow_reclaim_buy2:
+        for zs in zhongshus:
+            k_hi = min(zs.end_stroke_index + 3, len(strokes) - 3)
+            for k in range(zs.end_stroke_index, k_hi + 1):
+                s_down = strokes[k]
+                s_reclaim = strokes[k + 1]
+                s_pullback = strokes[k + 2]
+                if not (
+                    s_down.direction == "down"
+                    and s_down.low < zs.zd
+                    and s_reclaim.direction == "up"
+                    and s_reclaim.high >= zs.zd
+                    and s_pullback.direction == "down"
+                ):
+                    continue
+                floor = s_down.low * (1.0 - overlap_tolerance_pct)
+                held = (
+                    s_pullback.low >= floor
+                    if overlap_tolerance_pct > 0
+                    else s_pullback.low > s_down.low
+                )
+                if held and s_pullback.index not in buy2_strokes:
+                    buy2_strokes.add(s_pullback.index)
+                    signals.append(
+                        ChanSignal(
+                            signal_type="buy_2",
+                            label="2nd Buy (二买 · Reclaim Higher-Low)",
+                            timestamp=s_pullback.end_timestamp,
+                            price=s_pullback.low,
+                            stroke_index=s_pullback.index,
+                            zhongshu_index=zs.index,
+                            details=f"Reclaimed ZD {zs.zd:.2f} after breakdown to {s_down.low:.2f}; higher-low pullback held {s_pullback.low:.2f}",
+                        )
+                    )
+                    break
 
     # 2. Buy 3 (三买), Sell 3 (三卖), and symmetric Zhongshu Expansion (中枢扩展)
     emitted_signals: set[tuple[str, int]] = set()
@@ -894,6 +950,8 @@ def analyze_chan_structure(
     overlap_tolerance_pct: float = 0.01,
     merge_overlapping_zhongshus: bool = False,
     max_extension_strokes: int = 9,
+    divergence_area_threshold: float = 0.95,
+    allow_reclaim_buy2: bool = False,
 ) -> ChanTimeframeAnalysis:
     """Run full deterministic Chan Theory analysis for a single timeframe."""
     if df is None or df.empty:
@@ -918,7 +976,7 @@ def analyze_chan_structure(
         merge_overlapping=merge_overlapping_zhongshus,
         max_extension_strokes=max_extension_strokes,
     )
-    divergences = detect_divergences(strokes, zhongshus)
+    divergences = detect_divergences(strokes, zhongshus, area_threshold=divergence_area_threshold)
     if overlap_tolerance_pct > 0 or merge_overlapping_zhongshus:
         strict_zss = detect_zhongshus(
             strokes,
@@ -926,7 +984,10 @@ def analyze_chan_structure(
             merge_overlapping=False,
             max_extension_strokes=max_extension_strokes,
         )
-        all_divs = [*divergences, *detect_divergences(strokes, strict_zss)]
+        all_divs = [
+            *divergences,
+            *detect_divergences(strokes, strict_zss, area_threshold=divergence_area_threshold),
+        ]
         combined: dict[tuple[str, int], DivergenceSignal] = {}
         for d in all_divs:
             key = (d.kind, d.entering_stroke_index)
@@ -943,6 +1004,7 @@ def analyze_chan_structure(
         zhongshus,
         divergences,
         overlap_tolerance_pct=overlap_tolerance_pct,
+        allow_reclaim_buy2=allow_reclaim_buy2,
     )
     developing_stroke = compute_developing_stroke(df, strokes, macd_hist)
 

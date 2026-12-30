@@ -666,3 +666,113 @@ def test_zhongshu_and_sell3_when_final_stroke_already_breaks_zd() -> None:
 
     sigs = classify_chan_signals(strokes, zss, [], overlap_tolerance_pct=0.01)
     assert any(s.signal_type == "sell_3" and s.stroke_index == 4 for s in sigs)
+
+
+def test_detect_divergences_area_threshold_filters_borderline_ratio() -> None:
+    # Entering down-stroke (MACD area 100) vs leaving down-stroke to a lower low on
+    # area 85 -> borderline area_ratio 0.85: passes the default 0.95 threshold but is
+    # filtered out by a tightened area_threshold=0.70.
+    strokes = [
+        Stroke(index=0, direction="up", start_timestamp="2026-01-01", end_timestamp="2026-01-09",
+               start_raw_index=0, end_raw_index=8, start_price=100.0, end_price=120.0, high=120.0, low=100.0, macd_area=40.0, macd_peak=2.0),
+        Stroke(index=1, direction="down", start_timestamp="2026-01-09", end_timestamp="2026-01-19",
+               start_raw_index=8, end_raw_index=18, start_price=120.0, end_price=100.0, high=120.0, low=100.0, macd_area=100.0, macd_peak=5.0),
+        Stroke(index=2, direction="up", start_timestamp="2026-01-19", end_timestamp="2026-01-28",
+               start_raw_index=18, end_raw_index=27, start_price=100.0, end_price=112.0, high=112.0, low=100.0),
+        Stroke(index=3, direction="down", start_timestamp="2026-01-28", end_timestamp="2026-02-05",
+               start_raw_index=27, end_raw_index=35, start_price=112.0, end_price=102.0, high=112.0, low=102.0),
+        Stroke(index=4, direction="up", start_timestamp="2026-02-05", end_timestamp="2026-02-13",
+               start_raw_index=35, end_raw_index=43, start_price=102.0, end_price=111.0, high=111.0, low=102.0),
+        Stroke(index=5, direction="down", start_timestamp="2026-02-13", end_timestamp="2026-02-24",
+               start_raw_index=43, end_raw_index=54, start_price=111.0, end_price=98.0, high=111.0, low=98.0, macd_area=85.0, macd_peak=4.5),
+        Stroke(index=6, direction="up", start_timestamp="2026-02-24", end_timestamp="2026-03-04",
+               start_raw_index=54, end_raw_index=63, start_price=98.0, end_price=108.0, high=108.0, low=98.0, macd_area=30.0, macd_peak=1.5),
+        Stroke(index=7, direction="down", start_timestamp="2026-03-04", end_timestamp="2026-03-13",
+               start_raw_index=63, end_raw_index=72, start_price=108.0, end_price=97.0, high=108.0, low=97.0, macd_area=120.0, macd_peak=6.0),
+    ]
+    zs = Zhongshu(
+        index=0, start_timestamp="2026-01-19", end_timestamp="2026-02-13",
+        start_stroke_index=2, end_stroke_index=4, zg=111.0, zd=102.0, gg=112.0, dd=100.0, stroke_count=3,
+    )
+
+    # Default threshold 0.95: area_ratio 0.85 < 0.95 -> bottom divergence fires.
+    divs_default = detect_divergences(strokes, [zs])
+    assert len(divs_default) == 1
+    assert divs_default[0].kind == "bottom_divergence"
+    assert divs_default[0].leaving_stroke_index == 5
+    assert divs_default[0].area_ratio == 0.85
+
+    # Tightened threshold 0.70: 0.85 is no longer divergent -> filtered out.
+    divs_tight = detect_divergences(strokes, [zs], area_threshold=0.70)
+    assert divs_tight == []
+
+
+def test_classify_chan_signals_reclaim_buy2_on_v_bottom() -> None:
+    from chan_stocks.models import DivergenceSignal
+
+    # Zhongshu [ZD=105, ZG=111] on strokes 1..3; stroke 4 breaks down to 96 (< ZD),
+    # stroke 5 reclaims above ZD (107 >= 105), stroke 6 pulls back to a higher low
+    # (98 > 96) -> V-bottom reclaim Buy 2.
+    strokes = [
+        Stroke(index=0, direction="up", start_timestamp="2026-02-01", end_timestamp="2026-02-10",
+               start_raw_index=0, end_raw_index=9, start_price=95.0, end_price=112.0, high=112.0, low=95.0),
+        Stroke(index=1, direction="down", start_timestamp="2026-02-10", end_timestamp="2026-02-18",
+               start_raw_index=9, end_raw_index=17, start_price=112.0, end_price=104.0, high=112.0, low=104.0),
+        Stroke(index=2, direction="up", start_timestamp="2026-02-18", end_timestamp="2026-02-26",
+               start_raw_index=17, end_raw_index=25, start_price=104.0, end_price=111.0, high=111.0, low=104.0),
+        Stroke(index=3, direction="down", start_timestamp="2026-02-26", end_timestamp="2026-03-05",
+               start_raw_index=25, end_raw_index=33, start_price=111.0, end_price=105.0, high=111.0, low=105.0),
+        Stroke(index=4, direction="down", start_timestamp="2026-03-05", end_timestamp="2026-03-13",
+               start_raw_index=33, end_raw_index=41, start_price=105.0, end_price=96.0, high=105.0, low=96.0),
+        Stroke(index=5, direction="up", start_timestamp="2026-03-13", end_timestamp="2026-03-23",
+               start_raw_index=41, end_raw_index=51, start_price=96.0, end_price=107.0, high=107.0, low=96.0),
+        Stroke(index=6, direction="down", start_timestamp="2026-03-23", end_timestamp="2026-04-01",
+               start_raw_index=51, end_raw_index=60, start_price=107.0, end_price=98.0, high=107.0, low=98.0),
+    ]
+    zs = Zhongshu(
+        index=0, start_timestamp="2026-02-10", end_timestamp="2026-03-05",
+        start_stroke_index=1, end_stroke_index=3, zg=111.0, zd=105.0, gg=112.0, dd=104.0, stroke_count=3,
+    )
+
+    # Default allow_reclaim_buy2=False: no reclaim Buy 2.
+    sigs_default = classify_chan_signals(strokes, [zs], [], overlap_tolerance_pct=0.0)
+    assert not any(s.signal_type == "buy_2" for s in sigs_default)
+
+    # allow_reclaim_buy2=True: breakdown -> reclaim -> higher-low pullback fires Buy 2.
+    sigs_reclaim = classify_chan_signals(
+        strokes, [zs], [], overlap_tolerance_pct=0.0, allow_reclaim_buy2=True
+    )
+    buy2 = [s for s in sigs_reclaim if s.signal_type == "buy_2"]
+    assert len(buy2) == 1
+    assert buy2[0].stroke_index == 6
+    assert buy2[0].zhongshu_index == 0
+    assert "Reclaim Higher-Low" in buy2[0].label
+    assert "Reclaimed ZD 105.00" in buy2[0].details
+    assert "breakdown to 96.00" in buy2[0].details
+    assert "held 98.00" in buy2[0].details
+
+    # A pullback that fails the higher-low check (95 < 96) must NOT fire.
+    strokes_lower = [
+        *strokes[:6],
+        strokes[6].model_copy(update={"end_price": 95.0, "low": 95.0}),
+    ]
+    sigs_lower = classify_chan_signals(
+        strokes_lower, [zs], [], overlap_tolerance_pct=0.0, allow_reclaim_buy2=True
+    )
+    assert not any(s.signal_type == "buy_2" for s in sigs_lower)
+
+    # Dedup: a divergence-based Buy 2 already emitted on stroke 6 blocks the
+    # reclaim Buy 2 from duplicating it.
+    div = DivergenceSignal(
+        kind="bottom_divergence", timestamp="2026-03-13", price=97.0,
+        entering_stroke_index=1, leaving_stroke_index=4,
+        entering_macd_area=100.0, leaving_macd_area=85.0,
+        entering_macd_peak=5.0, leaving_macd_peak=4.5, area_ratio=0.85, peak_ratio=0.9,
+    )
+    sigs_dedup = classify_chan_signals(
+        strokes, [zs], [div], overlap_tolerance_pct=0.0, allow_reclaim_buy2=True
+    )
+    buy2_dedup = [s for s in sigs_dedup if s.signal_type == "buy_2"]
+    assert len(buy2_dedup) == 1
+    assert buy2_dedup[0].stroke_index == 6
+    assert "Higher-Low Pullback" in buy2_dedup[0].label

@@ -134,7 +134,7 @@ class BacktestReport(BaseModel):
 
 
 def default_backtest_variants() -> list[BacktestVariant]:
-    """The 6 textbook + alternative variants evaluated by default."""
+    """The 7 textbook + alternative variants evaluated by default."""
     return [
         BacktestVariant(
             name="buy_and_hold",
@@ -161,6 +161,14 @@ def default_backtest_variants() -> list[BacktestVariant]:
             strategy_mode="strategy_b",
             strict_weekly_sell3_filter=True,
             overlap_tolerance_pct=0.0,
+        ),
+        BacktestVariant(
+            name="strategy_b_reclaim",
+            description="Strategy B + Strict filter + V-bottom / Weekly ZD reclaim Buy-2 re-entry",
+            strategy_mode="strategy_b",
+            strict_weekly_sell3_filter=True,
+            overlap_tolerance_pct=0.01,
+            allow_zhongshu_reclaim_buy2=True,
         ),
         BacktestVariant(
             name="strategy_b_high_conviction",
@@ -207,6 +215,7 @@ def _compute_snapshot_bundle_legacy(
     idx: int,
     daily_df: pd.DataFrame,
     overlap_tolerance_pct: float,
+    allow_reclaim_buy2: bool = False,
 ) -> SnapshotBundle:
     """Reference implementation: compute all artifacts from scratch on the prefix.
 
@@ -239,11 +248,17 @@ def _compute_snapshot_bundle_legacy(
             visible_bars=_SNAPSHOT_VISIBLE_BARS,
         )
         weekly_chan = analyze_chan_structure(
-            weekly_ind, "1Week", overlap_tolerance_pct=overlap_tolerance_pct
+            weekly_ind,
+            "1Week",
+            overlap_tolerance_pct=overlap_tolerance_pct,
+            allow_reclaim_buy2=allow_reclaim_buy2,
         )
 
     daily_chan = analyze_chan_structure(
-        daily_ind, "1Day", overlap_tolerance_pct=overlap_tolerance_pct
+        daily_ind,
+        "1Day",
+        overlap_tolerance_pct=overlap_tolerance_pct,
+        allow_reclaim_buy2=allow_reclaim_buy2,
     )
     nesting = evaluate_interval_nesting(weekly_chan, daily_chan, weekly_snap, daily_snap)
     pivots = compute_pivot_levels(weekly_chan, daily_chan, daily_snap)
@@ -777,17 +792,20 @@ def _build_incremental_bundles(
     daily_df: pd.DataFrame,
     daily_prepped: pd.DataFrame,
     eval_indices: list[int],
-    tolerances: list[float],
-) -> dict[tuple[int, float], SnapshotBundle]:
-    """Single forward pass producing every (idx, tolerance) analysis bundle.
+    variant_keys: list[tuple[float, bool]],
+) -> dict[tuple[int, float, bool], SnapshotBundle]:
+    """Single forward pass producing every (idx, tolerance, allow_reclaim_buy2)
+    analysis bundle.
 
-    Level 1 (per idx, shared across ALL tolerances): incremental structure
+    Level 1 (per idx, shared across ALL variant keys): incremental structure
     queries + daily/weekly snapshots. Level 2: the returned cache keyed by
-    (idx, overlap_tolerance_pct). Zhongshu/divergence/signal results are pure
-    functions of (stroke structure, tolerance) and cached by tracker version,
-    so evaluation steps that add no new stroke skip them entirely; the strict
-    (0.0%) Zhongshu/divergence pass inside a tolerance>0 bundle is shared with
-    the 0.0% bundle for the same version.
+    (idx, overlap_tolerance_pct, allow_reclaim_buy2). Zhongshu/divergence
+    results are pure functions of (stroke structure, tolerance) and cached by
+    tracker version; signal results additionally depend on allow_reclaim_buy2
+    and are cached by (version, tolerance, allow_reclaim_buy2), so evaluation
+    steps that add no new stroke skip them entirely; the strict (0.0%)
+    Zhongshu/divergence pass inside a tolerance>0 bundle is shared with the
+    0.0% bundle for the same version.
 
     Strict zero look-ahead: every artifact derives from bars 0..idx only — the
     trackers are fed left-to-right and queried at the evaluation index, and the
@@ -812,13 +830,14 @@ def _build_incremental_bundles(
     daily_tracker = _ChanStructureTracker(daily_macd_arr.tolist())
     weekly = _WeeklyIncrementalState()
 
-    # Pure-function op caches keyed by (structure version, tolerance).
+    # Pure-function op caches keyed by (structure version, tolerance); the signal
+    # caches additionally key by allow_reclaim_buy2.
     daily_zs: dict[tuple[int, float], list[Zhongshu]] = {}
     daily_divs: dict[tuple[int, float], list[DivergenceSignal]] = {}
-    daily_sigs: dict[tuple[int, float], list[ChanSignal]] = {}
+    daily_sigs: dict[tuple[int, float, bool], list[ChanSignal]] = {}
     weekly_zs: dict[tuple[int, float], list[Zhongshu]] = {}
     weekly_divs: dict[tuple[int, float], list[DivergenceSignal]] = {}
-    weekly_sigs: dict[tuple[int, float], list[ChanSignal]] = {}
+    weekly_sigs: dict[tuple[int, float, bool], list[ChanSignal]] = {}
 
     def _chan_for(
         timeframe: str,
@@ -830,8 +849,9 @@ def _build_incremental_bundles(
         macd_arr: np.ndarray,
         zs_c: dict[tuple[int, float], list[Zhongshu]],
         divs_c: dict[tuple[int, float], list[DivergenceSignal]],
-        sig_c: dict[tuple[int, float], list[ChanSignal]],
+        sig_c: dict[tuple[int, float, bool], list[ChanSignal]],
         tol: float,
+        allow_reclaim_buy2: bool,
         developing: DevelopingStroke | None,
     ) -> ChanTimeframeAnalysis:
         key = (version, tol)
@@ -852,15 +872,20 @@ def _build_incremental_bundles(
             divergences = _combine_divergences(divs_c[key], divs_c[strict_key])
         else:
             divergences = divs_c[key]
-        if key not in sig_c:
-            sig_c[key] = classify_chan_signals(
-                strokes, zs_c[key], divergences, overlap_tolerance_pct=tol
+        sig_key = (version, tol, allow_reclaim_buy2)
+        if sig_key not in sig_c:
+            sig_c[sig_key] = classify_chan_signals(
+                strokes,
+                zs_c[key],
+                divergences,
+                overlap_tolerance_pct=tol,
+                allow_reclaim_buy2=allow_reclaim_buy2,
             )
         return _chan_analysis_from_parts(
-            timeframe, df, merged_count, fractals, strokes, zs_c[key], divergences, sig_c[key], developing
+            timeframe, df, merged_count, fractals, strokes, zs_c[key], divergences, sig_c[sig_key], developing
         )
 
-    bundles: dict[tuple[int, float], SnapshotBundle] = {}
+    bundles: dict[tuple[int, float, bool], SnapshotBundle] = {}
 
     for idx in range(len(daily_df)):
         ts_raw = raw_index[idx]
@@ -907,7 +932,7 @@ def _build_incremental_bundles(
             daily_prefix, daily_strokes, daily_macd_arr
         )
 
-        for tol in tolerances:
+        for tol, allow_reclaim_buy2 in variant_keys:
             if w_df is None or weekly_snap is None:
                 # Degenerate warmup with no full weekly bar yet: neutral fallback.
                 weekly_chan = ChanTimeframeAnalysis(
@@ -917,16 +942,25 @@ def _build_incremental_bundles(
             else:
                 weekly_chan = _chan_for(
                     "1Week", w_df, w_merged, w_fractals, w_strokes, w_version,
-                    weekly_macd_arr, weekly_zs, weekly_divs, weekly_sigs, tol, w_developing,
+                    weekly_macd_arr, weekly_zs, weekly_divs, weekly_sigs, tol,
+                    allow_reclaim_buy2, w_developing,
                 )
                 w_snap = weekly_snap
             daily_chan = _chan_for(
                 "1Day", daily_prefix, daily_merged, daily_fractals, daily_strokes, daily_version,
-                daily_macd_arr, daily_zs, daily_divs, daily_sigs, tol, daily_developing,
+                daily_macd_arr, daily_zs, daily_divs, daily_sigs, tol,
+                allow_reclaim_buy2, daily_developing,
             )
             nesting = evaluate_interval_nesting(weekly_chan, daily_chan, w_snap, daily_snap)
             pivots = compute_pivot_levels(weekly_chan, daily_chan, daily_snap)
-            bundles[(idx, tol)] = (weekly_chan, daily_chan, w_snap, daily_snap, nesting, pivots)
+            bundles[(idx, tol, allow_reclaim_buy2)] = (
+                weekly_chan,
+                daily_chan,
+                w_snap,
+                daily_snap,
+                nesting,
+                pivots,
+            )
 
     return bundles
 
@@ -1054,20 +1088,26 @@ def run_walk_forward_backtest(
         and not daily_df[["open", "high", "low", "close"]].isna().any().any()
     )
 
-    bundles: dict[tuple[int, float], SnapshotBundle] = {}
-    legacy_cache: dict[tuple[int, float], SnapshotBundle] = {}
+    bundles: dict[tuple[int, float, bool], SnapshotBundle] = {}
+    legacy_cache: dict[tuple[int, float, bool], SnapshotBundle] = {}
     if incremental_ok:
-        tolerances = sorted(
-            {v.overlap_tolerance_pct for v in variants if v.strategy_mode != "buy_and_hold"}
+        variant_keys = sorted(
+            {
+                (v.overlap_tolerance_pct, v.allow_zhongshu_reclaim_buy2)
+                for v in variants
+                if v.strategy_mode != "buy_and_hold"
+            }
         )
-        bundles = _build_incremental_bundles(daily_df, daily_prepped, eval_indices, tolerances)
+        bundles = _build_incremental_bundles(daily_df, daily_prepped, eval_indices, variant_keys)
 
-    def _bundle(idx: int, tol: float) -> SnapshotBundle:
-        key = (idx, tol)
+    def _bundle(idx: int, tol: float, allow_reclaim_buy2: bool) -> SnapshotBundle:
+        key = (idx, tol, allow_reclaim_buy2)
         if key in bundles:
             return bundles[key]
         if key not in legacy_cache:
-            legacy_cache[key] = _compute_snapshot_bundle_legacy(idx, daily_df, tol)
+            legacy_cache[key] = _compute_snapshot_bundle_legacy(
+                idx, daily_df, tol, allow_reclaim_buy2=allow_reclaim_buy2
+            )
         return legacy_cache[key]
 
     results: list[BacktestVariantResult] = []
@@ -1080,7 +1120,7 @@ def run_walk_forward_backtest(
             if variant.strategy_mode == "buy_and_hold":
                 decisions.append((idx, 1.0, "buy_and_hold"))
                 continue
-            bundle = _bundle(idx, variant.overlap_tolerance_pct)
+            bundle = _bundle(idx, variant.overlap_tolerance_pct, variant.allow_zhongshu_reclaim_buy2)
             weight, regime = _decide_variant_weight(
                 variant, symbol.upper(), asset_class, prev_weight, bundle
             )

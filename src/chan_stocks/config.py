@@ -32,6 +32,8 @@ class ChanConfig(BaseModel):
     overlap_tolerance_pct: float = Field(default=0.01, ge=0.0, le=0.05)
     merge_overlapping_zhongshus: bool = False
     show_envelope_on_chart: bool = True
+    divergence_area_threshold: float = Field(default=0.95, ge=0.5, le=1.2)
+    allow_reclaim_buy2: bool = False
 
 
 class PortfolioConfig(BaseModel):

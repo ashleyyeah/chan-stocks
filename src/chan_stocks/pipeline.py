@@ -120,12 +120,16 @@ def analyze_ticker(
         "1Week",
         overlap_tolerance_pct=config.chan.overlap_tolerance_pct,
         merge_overlapping_zhongshus=config.chan.merge_overlapping_zhongshus,
+        divergence_area_threshold=config.chan.divergence_area_threshold,
+        allow_reclaim_buy2=config.chan.allow_reclaim_buy2,
     )
     daily_chan = analyze_chan_structure(
         daily_ind_df,
         "1Day",
         overlap_tolerance_pct=config.chan.overlap_tolerance_pct,
         merge_overlapping_zhongshus=config.chan.merge_overlapping_zhongshus,
+        divergence_area_threshold=config.chan.divergence_area_threshold,
+        allow_reclaim_buy2=config.chan.allow_reclaim_buy2,
     )
 
     hourly_chan = (
@@ -134,6 +138,8 @@ def analyze_ticker(
             "1Hour",
             overlap_tolerance_pct=config.chan.overlap_tolerance_pct,
             merge_overlapping_zhongshus=config.chan.merge_overlapping_zhongshus,
+            divergence_area_threshold=config.chan.divergence_area_threshold,
+            allow_reclaim_buy2=config.chan.allow_reclaim_buy2,
         )
         if not hourly_ind_df.empty
         else None

@@ -29,6 +29,7 @@ const VARIANT_COLOR_LIGHT: Record<string, string> = {
   strategy_b_strict: "#15803d",
   strategy_b_unfiltered: "#d97706",
   strategy_b_zero_tol: "#0891b2",
+  strategy_b_reclaim: "#db2777",
   strategy_b_high_conviction: "#2563eb",
   strategy_a_core_tactical: "#7c3aed",
 };
@@ -38,6 +39,7 @@ const VARIANT_COLOR_DARK: Record<string, string> = {
   strategy_b_strict: "#30d158",
   strategy_b_unfiltered: "#f59e0b",
   strategy_b_zero_tol: "#22d3ee",
+  strategy_b_reclaim: "#f472b6",
   strategy_b_high_conviction: "#60a5fa",
   strategy_a_core_tactical: "#a78bfa",
 };
