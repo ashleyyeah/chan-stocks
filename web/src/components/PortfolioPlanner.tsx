@@ -21,6 +21,7 @@ import {
   loadPortfolioState,
   loadRsuLots,
   macroRegimeLabel,
+  regimeTargetsForCoreFloor,
   savePortfolioState,
   type AccountKey,
   type AccountSlice,
@@ -30,8 +31,14 @@ import {
   type PlanNote,
   type PlanTone,
   type StateTaxTier,
-  type StrategyMode,
 } from "@/lib/portfolioPlanner";
+
+const CORE_FLOOR_PRESETS: { floor: number; label: string }[] = [
+  { floor: 10, label: "Pure Chan (10%)" },
+  { floor: 40, label: "Balanced (40%)" },
+  { floor: 70, label: "Core + Tactical (70%)" },
+  { floor: 100, label: "Never Sell (100%)" },
+];
 
 const FEDERAL_BRACKETS: FederalBracket[] = [12, 22, 24, 32, 35, 37];
 const STATE_TIERS: { tier: StateTaxTier; label: string }[] = [
@@ -457,26 +464,73 @@ export default function PortfolioPlanner() {
       <div className="card">
         <div className="card-title">Plan Inputs</div>
         <div className="stack" style={{ gap: 12 }}>
-          <div className="row" style={{ gap: 10 }}>
-            <span className="muted" style={{ fontSize: 12.5, minWidth: 170 }}>
-              Strategy Mode
-            </span>
-            <div className="seg-control">
-              {(
-                [
-                  ["strategy_a", "Strategy A · Core + Tactical"],
-                  ["strategy_b", "Strategy B · Pure Chan"],
-                ] as [StrategyMode, string][]
-              ).map(([mode, label]) => (
+          {/* Continuous Risk Posture / Core Equity Floor slider */}
+          <div className="stack" style={{ gap: 8 }}>
+            <div
+              className="row"
+              style={{ gap: 10, justifyContent: "space-between", flexWrap: "wrap" }}
+            >
+              <span className="muted" style={{ fontSize: 12.5 }}>
+                Core Equity Floor{" "}
+                <span style={{ opacity: 0.8 }}>
+                  (minimum equity kept even in a confirmed Weekly Downtrend)
+                </span>
+              </span>
+              {(() => {
+                const rt = regimeTargetsForCoreFloor(state.coreFloorPct);
+                return (
+                  <span className="badge neutral mono" style={{ fontSize: 11.5 }}>
+                    {rt.postureLabel} · Up {rt.uptrend}% / Chop {rt.chop}% / Down{" "}
+                    {rt.downtrend}%
+                  </span>
+                );
+              })()}
+            </div>
+            <div className="row" style={{ gap: 12, alignItems: "center" }}>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>
+                0%
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={state.coreFloorPct}
+                aria-label="Core Equity Floor percentage"
+                onChange={(e) => {
+                  const floor = Number(e.target.value);
+                  patchState({
+                    coreFloorPct: floor,
+                    strategyMode: floor >= 50 ? "strategy_a" : "strategy_b",
+                  });
+                }}
+                style={{ flex: 1, accentColor: "var(--accent)", cursor: "pointer" }}
+              />
+              <span
+                className="mono"
+                style={{ fontSize: 13, fontWeight: 700, minWidth: 42, textAlign: "right" }}
+              >
+                {state.coreFloorPct}%
+              </span>
+            </div>
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              {CORE_FLOOR_PRESETS.map((preset) => (
                 <button
-                  key={mode}
+                  key={preset.floor}
                   type="button"
                   className={
-                    state.strategyMode === mode ? "seg-btn active" : "seg-btn"
+                    state.coreFloorPct === preset.floor ? "btn primary" : "btn"
                   }
-                  onClick={() => patchState({ strategyMode: mode })}
+                  style={{ padding: "3px 10px", fontSize: 11.5 }}
+                  onClick={() =>
+                    patchState({
+                      coreFloorPct: preset.floor,
+                      strategyMode:
+                        preset.floor >= 50 ? "strategy_a" : "strategy_b",
+                    })
+                  }
                 >
-                  {label}
+                  {preset.label}
                 </button>
               ))}
             </div>

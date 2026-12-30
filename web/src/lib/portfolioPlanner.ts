@@ -44,6 +44,13 @@ export interface AccountSlice {
 export interface LocalPortfolioState {
   mode: InputMode;
   strategyMode: StrategyMode;
+  /**
+   * Continuous Core Equity Floor (0..100%): minimum equity exposure you keep
+   * untouched even in a confirmed Weekly Downtrend. Replaces a rigid A/B
+   * binary with a smooth spectrum (10% = Strategy B, 70% = Strategy A,
+   * 100% = Stockpile Inflows Only / never sell).
+   */
+  coreFloorPct: number;
   federalBracket: FederalBracket;
   stateTaxTier: StateTaxTier;
   /** Optional company RSU ticker, e.g. "UBER" (public data only). */
@@ -77,6 +84,7 @@ export function defaultPortfolioState(): LocalPortfolioState {
   return {
     mode: "percent",
     strategyMode: "strategy_a",
+    coreFloorPct: 70,
     federalBracket: 32,
     stateTaxTier: 10,
     rsuSymbol: "",
@@ -116,29 +124,67 @@ export function rsuWithholdingGapPct(bracket: FederalBracket): number {
   return Math.max(0, bracket - 22);
 }
 
-/** Live SPY target broad-equity % per strategy mode + weekly macro regime. */
+export interface RegimeTargets {
+  uptrend: number;
+  chop: number;
+  downtrend: number;
+  postureLabel: string;
+}
+
+/**
+ * Smoothly interpolate Uptrend / Consolidation / Downtrend equity targets from
+ * a continuous Core Equity Floor (0..100%):
+ *  - 10%  -> Up 70% / Chop 50% / Down 10%  (textbook Strategy B)
+ *  - 40%  -> Up 85% / Chop 68% / Down 40%  (Balanced)
+ *  - 70%  -> Up 100% / Chop 85% / Down 70% (textbook Strategy A)
+ *  - 100% -> Up 100% / Chop 100% / Down 100% (Stockpile inflows only)
+ */
+export function regimeTargetsForCoreFloor(coreFloorPct: number): RegimeTargets {
+  const floor = Math.round(Math.min(100, Math.max(0, coreFloorPct)));
+  const downtrend = floor;
+  const uptrend = Math.min(100, Math.round(70 + Math.max(0, floor - 10) * 0.5));
+  const chop =
+    floor <= 70
+      ? Math.min(
+          100,
+          Math.max(downtrend, Math.round(50 + (floor - 10) * (35 / 60))),
+        )
+      : Math.min(100, Math.round(85 + (floor - 70) * 0.5));
+
+  let postureLabel: string;
+  if (floor <= 20) postureLabel = "Defensive · Pure Chan";
+  else if (floor <= 55) postureLabel = "Balanced Core + Tactical";
+  else if (floor <= 85) postureLabel = "Growth Core + Tactical";
+  else postureLabel = "Full Compounding (Pause Inflows Only)";
+
+  return { uptrend, chop, downtrend, postureLabel };
+}
+
+/** Live SPY target broad-equity % from the continuous Core Equity Floor. */
+export function targetEquityPctForCoreFloor(
+  coreFloorPct: number,
+  macroRegime: MacroRegime,
+): number {
+  const t = regimeTargetsForCoreFloor(coreFloorPct);
+  switch (macroRegime) {
+    case "weekly_uptrend":
+      return t.uptrend;
+    case "weekly_zhongshu_chop":
+      return t.chop;
+    case "weekly_downtrend":
+      return t.downtrend;
+  }
+}
+
+/** Live SPY target broad-equity % per legacy strategy mode + weekly macro regime. */
 export function targetEquityPctForRegime(
   strategyMode: StrategyMode,
   macroRegime: MacroRegime,
 ): number {
-  if (strategyMode === "strategy_a") {
-    switch (macroRegime) {
-      case "weekly_uptrend":
-        return 100;
-      case "weekly_zhongshu_chop":
-        return 85;
-      case "weekly_downtrend":
-        return 70;
-    }
-  }
-  switch (macroRegime) {
-    case "weekly_uptrend":
-      return 70;
-    case "weekly_zhongshu_chop":
-      return 50;
-    case "weekly_downtrend":
-      return 10;
-  }
+  return targetEquityPctForCoreFloor(
+    strategyMode === "strategy_a" ? 70 : 10,
+    macroRegime,
+  );
 }
 
 export const MACRO_REGIME_LABEL: Record<MacroRegime, string> = {
@@ -309,7 +355,7 @@ export function computePortfolioPlan(
   const confirmedWeeklyDowntrend =
     regime === "weekly_downtrend" || weeklySell3Confirmed;
 
-  const targetEquityPct = targetEquityPctForRegime(state.strategyMode, regime);
+  const targetEquityPct = targetEquityPctForCoreFloor(state.coreFloorPct, regime);
 
   // ----- account weights & internal mixes (all normalized, never crash) -----
   const slices: Record<AccountKey, AccountSlice> = {
@@ -860,9 +906,14 @@ export function sanitizePortfolioState(raw: unknown): LocalPortfolioState {
   const tier = STATE_TIERS.includes(o.stateTaxTier as StateTaxTier)
     ? (o.stateTaxTier as StateTaxTier)
     : d.stateTaxTier;
+  const resolvedStrategy = isStrategyMode(o.strategyMode)
+    ? o.strategyMode
+    : d.strategyMode;
+  const fallbackFloor = resolvedStrategy === "strategy_b" ? 10 : 70;
   return {
     mode: isInputMode(o.mode) ? o.mode : d.mode,
-    strategyMode: isStrategyMode(o.strategyMode) ? o.strategyMode : d.strategyMode,
+    strategyMode: resolvedStrategy,
+    coreFloorPct: clampNum(o.coreFloorPct, 0, 100, fallbackFloor),
     federalBracket: bracket,
     stateTaxTier: tier,
     rsuSymbol:
