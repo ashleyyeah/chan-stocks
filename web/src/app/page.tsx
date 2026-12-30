@@ -268,19 +268,21 @@ export default function HomePage() {
 
           <span className="header-spacer" />
 
-          {/* view mode toggle */}
-          <div className="row" style={{ gap: 4 }}>
+          {/* view mode toggle (Apple segmented control) */}
+          <div className="seg-control">
             <button
-              className={viewMode === "deep" ? "btn primary" : "btn"}
+              type="button"
+              className={viewMode === "deep" ? "seg-btn active" : "seg-btn"}
               onClick={() => setViewMode("deep")}
             >
-              Single-Ticker Deep View
+              Deep View
             </button>
             <button
-              className={viewMode === "grid" ? "btn primary" : "btn"}
+              type="button"
+              className={viewMode === "grid" ? "seg-btn active" : "seg-btn"}
               onClick={() => setViewMode("grid")}
             >
-              CandleGlance Grid View
+              CandleGlance Grid
             </button>
           </div>
         </div>
@@ -307,12 +309,13 @@ export default function HomePage() {
         {/* deep-view controls */}
         {viewMode === "deep" && (
           <div className="row" style={{ marginTop: 10, gap: 10 }}>
-            <div className="tab-bar" style={{ marginBottom: 0, borderBottom: "none" }}>
+            <div className="seg-control">
               {TIMEFRAME_TABS.map((tf) => (
                 <button
                   key={tf.key}
+                  type="button"
                   className={
-                    timeframe === tf.key ? "tab-button active" : "tab-button"
+                    timeframe === tf.key ? "seg-btn active" : "seg-btn"
                   }
                   onClick={() => setTimeframe(tf.key)}
                 >
@@ -343,7 +346,7 @@ export default function HomePage() {
           <div
             style={{
               marginTop: 12,
-              borderTop: "1px solid #e2e8f0",
+              borderTop: "1px solid var(--line)",
               paddingTop: 12,
             }}
             className="stack"
@@ -389,7 +392,7 @@ export default function HomePage() {
               )}
             </div>
             {editorError && (
-              <p style={{ color: "#b91c1c", fontSize: 12 }}>{editorError}</p>
+              <p style={{ color: "var(--down)", fontSize: 12 }}>{editorError}</p>
             )}
           </div>
         )}
@@ -398,14 +401,14 @@ export default function HomePage() {
           <div
             style={{
               marginTop: 10,
-              background: "#fef2f2",
-              border: "1px solid #fecaca",
+              background: "var(--down-bg)",
+              border: "1px solid var(--down)",
               borderRadius: 6,
               padding: "8px 12px",
               fontSize: 13,
             }}
           >
-            <strong style={{ color: "#b91c1c" }}>Backend unreachable.</strong>{" "}
+            <strong style={{ color: "var(--down)" }}>Backend unreachable.</strong>{" "}
             {listsError ?? deepError}
             {offlineHint}
           </div>
@@ -435,7 +438,7 @@ export default function HomePage() {
         </div>
       ) : deepData ? (
         <div className="deep-layout">
-          <div className="card" style={{ minWidth: 0, padding: "10px 12px" }}>
+          <div className="card" style={{ minWidth: 0, padding: "14px 16px" }}>
             <MultiPaneChart
               symbol={symbol}
               timeframe={timeframe}
@@ -453,7 +456,7 @@ export default function HomePage() {
         </div>
       ) : deepError ? (
         <div className="card">
-          <p style={{ color: "#b91c1c", fontSize: 13 }}>
+          <p style={{ color: "var(--down)", fontSize: 13 }}>
             Failed to load data for {symbol}.
           </p>
           {offlineHint}
