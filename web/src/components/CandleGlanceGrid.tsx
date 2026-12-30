@@ -106,13 +106,13 @@ interface GlancePalette {
 function glancePalette(dark: boolean): GlancePalette {
   return dark
     ? {
-        bg: "#0c0d0f",
-        text: "#a0a6ae",
-        grid: "#1b1e24",
-        scaleBorder: "#272b33",
-        upFill: "#0c0d0f",
-        upBorder: "#e2e8f0",
-        down: "#f87171",
+        bg: "#1c1c1e",
+        text: "#98989d",
+        grid: "rgba(255, 255, 255, 0.06)",
+        scaleBorder: "rgba(255, 255, 255, 0.12)",
+        upFill: "#1c1c1e",
+        upBorder: "#e5e5ea",
+        down: "#ff453a",
       }
     : {
         bg: "#ffffff",

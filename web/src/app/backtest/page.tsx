@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ColorType,
   LineSeries,
+  LineStyle,
   createChart,
   type IChartApi,
   type ISeriesApi,
@@ -181,17 +182,29 @@ export default function BacktestPage() {
   // ---------- chart ----------
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  // Both series per variant so legend toggles and theme switches can update
+  // the equity line AND its drawdown line together without a chart rebuild.
+  const seriesMapRef = useRef<
+    Map<string, { equity: ISeriesApi<"Line">; drawdown: ISeriesApi<"Line"> }>
+  >(new Map());
+  // Mirrors of `isDark` / `hiddenVariants` for the chart-creation effect, which
+  // deliberately only depends on `report` (theme/visibility are applied live to
+  // stored series by the effect below).
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+  const hiddenRef = useRef(hiddenVariants);
+  hiddenRef.current = hiddenVariants;
 
-  // Recreate the chart whenever data, visibility, or theme changes — cheap for
-  // a 340px line chart and avoids stale series/color state entirely.
+  // Build the synchronized 2-pane chart (equity + underwater drawdown) whenever
+  // new report data arrives.
   useEffect(() => {
     const el = chartContainerRef.current;
     if (!el || !report) return;
 
-    const pal = chartPalette(isDark);
+    const pal = chartPalette(isDarkRef.current);
     const chart = createChart(el, {
       width: el.clientWidth || 800,
-      height: 340,
+      height: 480,
       layout: {
         background: { type: ColorType.Solid, color: pal.bg },
         textColor: pal.text,
@@ -209,28 +222,85 @@ export default function BacktestPage() {
         borderColor: pal.border,
         rightOffset: 4,
       },
-      localization: {
-        priceFormatter: (price: number) => price.toFixed(2),
-      },
+      // NOTE: no global `localization.priceFormatter` here — it would override
+      // the per-series custom "%" formatter on the drawdown pane. Pane 0 keeps
+      // the default right-scale formatting for portfolio dollars.
     });
     chartRef.current = chart;
 
+    const map = new Map<
+      string,
+      { equity: ISeriesApi<"Line">; drawdown: ISeriesApi<"Line"> }
+    >();
+    let firstDrawdown: ISeriesApi<"Line"> | null = null;
+
     for (const result of report.results) {
-      if (hiddenVariants.has(result.variant.name)) continue;
-      const series: ISeriesApi<"Line"> = chart.addSeries(LineSeries, {
-        color: variantColor(result.variant.name, isDark),
-        lineWidth: 2,
-        priceLineVisible: false,
-        lastValueVisible: true,
-        title: result.variant.name,
-      });
-      series.setData(
+      const color = variantColor(result.variant.name, isDarkRef.current);
+
+      // Pane 0: equity curve ($).
+      const equity = chart.addSeries(
+        LineSeries,
+        {
+          color,
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: result.variant.name,
+          visible: !hiddenRef.current.has(result.variant.name),
+        },
+        0,
+      );
+      equity.setData(
         result.equity_curve.map((pt) => ({
           time: pt.date as `${number}-${number}-${number}`,
           value: pt.equity,
         })),
       );
+
+      // Pane 1: underwater drawdown (%), plotted negative so it hangs cleanly
+      // downwards from the 0% baseline.
+      const drawdown = chart.addSeries(
+        LineSeries,
+        {
+          color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: result.variant.name,
+          priceFormat: {
+            type: "custom",
+            formatter: (v: number) => `${v.toFixed(1)}%`,
+            minMove: 0.1,
+          },
+          visible: !hiddenRef.current.has(result.variant.name),
+        },
+        1,
+      );
+      drawdown.setData(
+        result.equity_curve.map((pt) => ({
+          time: pt.date as `${number}-${number}-${number}`,
+          value: -Math.abs(pt.drawdown_pct),
+        })),
+      );
+
+      map.set(result.variant.name, { equity, drawdown });
+      if (!firstDrawdown) firstDrawdown = drawdown;
     }
+    seriesMapRef.current = map;
+
+    // Subtle dashed 0% reference line on the drawdown pane.
+    firstDrawdown?.createPriceLine({
+      price: 0,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "0%",
+    });
+
+    // Pane 0 (equity) gets most of the vertical space; pane 1 (drawdown) a strip.
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(2.4);
+    panes[1]?.setStretchFactor(1.0);
 
     const onResize = () => {
       if (chartContainerRef.current) {
@@ -243,7 +313,22 @@ export default function BacktestPage() {
       window.removeEventListener("resize", onResize);
       chart.remove();
       chartRef.current = null;
+      seriesMapRef.current = new Map();
     };
+  }, [report]);
+
+  // Legend toggles hide/show BOTH the equity and drawdown line of a variant;
+  // theme switches re-color BOTH lines live — no chart recreation.
+  useEffect(() => {
+    if (!report) return;
+    for (const r of report.results) {
+      const pair = seriesMapRef.current.get(r.variant.name);
+      if (!pair) continue;
+      const visible = !hiddenVariants.has(r.variant.name);
+      const color = variantColor(r.variant.name, isDark);
+      pair.equity.applyOptions({ visible, color });
+      pair.drawdown.applyOptions({ visible, color });
+    }
   }, [report, hiddenVariants, isDark]);
 
   // ---------- derived table highlights ----------
@@ -369,7 +454,10 @@ export default function BacktestPage() {
 
       {/* ================= equity curve chart ================= */}
       <div className="card">
-        <div className="card-title">Equity Curve Comparison</div>
+        <div className="card-title">Equity Curve &amp; Underwater Drawdown (%)</div>
+        <p className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+          Top: portfolio value ($100k start) · Bottom: peak-to-trough drawdown (%)
+        </p>
 
         {/* clickable legend toggles */}
         {report && (
@@ -436,7 +524,7 @@ export default function BacktestPage() {
         )}
 
         {report && (
-          <div ref={chartContainerRef} style={{ height: 340, minWidth: 0 }} />
+          <div ref={chartContainerRef} style={{ height: 480, minWidth: 0 }} />
         )}
       </div>
 
