@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AnalysisSidebar from "@/components/AnalysisSidebar";
 import CandleGlanceGrid from "@/components/CandleGlanceGrid";
+import MacroPulseBanner from "@/components/MacroPulseBanner";
 import MultiPaneChart from "@/components/MultiPaneChart";
 import WatchlistEditor from "@/components/WatchlistEditor";
 import {
@@ -424,6 +425,9 @@ export default function HomePage() {
           </div>
         )}
       </div>
+
+      {/* ================= live macro pulse (SPY regime) ================= */}
+      <MacroPulseBanner />
 
       {/* ================= watchlist editor ================= */}
       {editorOpen && (

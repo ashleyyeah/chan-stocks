@@ -1,17 +1,24 @@
 "use client";
 
 /**
- * Dedicated Portfolio & Tax Playbook page:
- *  1. Live Watchlist Allocation & Account Routing — a per-symbol table fed by
- *     the backend rules engine (regime, radar badge, target allocation,
- *     account routing, action).
- *  2. Three-Layer Filter & Regime Caps.
- *  3. Strategy Modes (parameter-driven, no age guardrails).
- *  4. Tax-Location Routing & Defensive Waterfall.
+ * Dedicated Portfolio & Tax Playbook page with three top-level tabs:
+ *  1. Personal Planner (default) — 100% browser-local rebalance planner
+ *     (`<PortfolioPlanner/>`); no personal number ever leaves the device.
+ *  2. RSU Unwind — browser-local RSU tax-lot bucketing & tax-neutral pairing
+ *     (`<RsuUnwindTool/>`).
+ *  3. Watchlist & Rules Reference — the original playbook content, intact:
+ *     a. Live Watchlist Allocation & Account Routing (per-symbol table fed by
+ *        the backend rules engine: regime, radar badge, target allocation,
+ *        account routing, action).
+ *     b. Three-Layer Filter & Regime Caps.
+ *     c. Strategy Modes (parameter-driven, no age guardrails).
+ *     d. Tax-Location Routing & Defensive Waterfall.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import PortfolioPlanner from "@/components/PortfolioPlanner";
+import RsuUnwindTool from "@/components/RsuUnwindTool";
 import {
   fetchChanStructure,
   fetchChartLists,
@@ -19,6 +26,8 @@ import {
   type ChartList,
   type TickerAnalysis,
 } from "@/lib/api";
+
+type PlaybookTab = "planner" | "rsu" | "reference";
 
 const REGIME_LABEL: Record<string, string> = {
   weekly_uptrend: "Weekly Uptrend",
@@ -38,6 +47,9 @@ type RowState =
   | { status: "ready"; analysis: TickerAnalysis };
 
 export default function PlaybookPage() {
+  // ---------- top-level tab (Personal Planner is the default) ----------
+  const [tab, setTab] = useState<PlaybookTab>("planner");
+
   // ---------- chartlists ----------
   const [chartLists, setChartLists] = useState<ChartList[]>([]);
   const [activeListName, setActiveListName] = useState<string | null>(null);
@@ -131,6 +143,36 @@ export default function PlaybookPage() {
         </p>
       </div>
 
+      {/* ---- Top-level tab switch (Apple segmented control) ---- */}
+      <div className="seg-control" style={{ alignSelf: "flex-start" }}>
+        <button
+          type="button"
+          className={tab === "planner" ? "seg-btn active" : "seg-btn"}
+          onClick={() => setTab("planner")}
+        >
+          Personal Planner
+        </button>
+        <button
+          type="button"
+          className={tab === "rsu" ? "seg-btn active" : "seg-btn"}
+          onClick={() => setTab("rsu")}
+        >
+          RSU Unwind
+        </button>
+        <button
+          type="button"
+          className={tab === "reference" ? "seg-btn active" : "seg-btn"}
+          onClick={() => setTab("reference")}
+        >
+          Watchlist &amp; Rules Reference
+        </button>
+      </div>
+
+      {tab === "planner" && <PortfolioPlanner />}
+      {tab === "rsu" && <RsuUnwindTool />}
+
+      {tab === "reference" && (
+        <>
       {/* ---- Section 1: Live Watchlist Allocation & Account Routing ---- */}
       <div className="card">
         <div className="card-title">
@@ -416,6 +458,8 @@ export default function PlaybookPage() {
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
