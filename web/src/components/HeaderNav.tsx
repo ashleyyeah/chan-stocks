@@ -1,55 +1,46 @@
 "use client";
 
 /**
- * Top-bar pill navigation: Charts (/) and the dedicated Portfolio & Tax
- * Playbook page (/playbook). Active route gets the accent pill; inactive
- * links stay muted.
+ * Top-bar navigation: flat hairline utility tabs (Charts / Playbook /
+ * Backtest / Reports). All styling lives in globals.css (.nav-tabs /
+ * .nav-tab / .nav-tab.active) — zero rounded pills, zero inline
+ * border/borderColor mixing. The active route gets a 2px bottom solid
+ * var(--fg) indicator on a var(--bg) background.
  */
 
-import type { CSSProperties } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-const baseLinkStyle: CSSProperties = {
-  borderRadius: 999,
-  borderWidth: 1,
-  borderStyle: "solid",
-  borderColor: "transparent",
-  padding: "5px 14px",
-  fontSize: 13,
-  fontWeight: 600,
-  color: "var(--muted)",
-  whiteSpace: "nowrap",
-};
+const NAV_LINKS: { href: string; label: string }[] = [
+  { href: "/", label: "Charts" },
+  { href: "/playbook", label: "Playbook" },
+  { href: "/backtest", label: "Backtest" },
+  { href: "/reports", label: "Reports" },
+];
 
-const activeLinkStyle: CSSProperties = {
-  ...baseLinkStyle,
-  background: "var(--accent)",
-  borderColor: "var(--accent)",
-  color: "#ffffff",
-};
+function isActive(pathname: string, href: string): boolean {
+  if (href === "/") return pathname === "/";
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
 
 export default function HeaderNav() {
   const pathname = usePathname();
 
   return (
-    <nav className="row" style={{ gap: 6 }} aria-label="Primary">
-      <Link
-        href="/"
-        style={pathname === "/" ? activeLinkStyle : baseLinkStyle}
-        aria-current={pathname === "/" ? "page" : undefined}
-      >
-        Charts
-      </Link>
-      <Link
-        href="/playbook"
-        style={
-          pathname.startsWith("/playbook") ? activeLinkStyle : baseLinkStyle
-        }
-        aria-current={pathname.startsWith("/playbook") ? "page" : undefined}
-      >
-        Portfolio &amp; Tax Playbook
-      </Link>
+    <nav className="nav-tabs" aria-label="Primary">
+      {NAV_LINKS.map((link) => {
+        const active = isActive(pathname, link.href);
+        return (
+          <Link
+            key={link.href}
+            href={link.href}
+            className={active ? "nav-tab active" : "nav-tab"}
+            aria-current={active ? "page" : undefined}
+          >
+            {link.label}
+          </Link>
+        );
+      })}
     </nav>
   );
 }

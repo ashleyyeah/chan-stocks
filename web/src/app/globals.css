@@ -1,14 +1,99 @@
+/*
+ * REFINED UI BRIEF — Chan Theory Lab (Apple HIG / macOS Native Utility Standard)
+ * Identity: Clean, quiet, intentional Apple-grade workspace built for Chan Theory.
+ * Surfaces & Color: Switchable Light (#F5F5F7 / #FFFFFF) + Dark (#000000 / #1C1C1E) layered
+ *   surfaces with subtle translucent borders, soft micro-elevation, and WCAG AA (>= 4.5:1) contrast.
+ * Geometry: Subtle refined rounded corners (12px panels, 8px buttons/inputs, 6px status tags,
+ *   9px recessed Apple segmented controls) — never harsh 0px raw wireframes, never bloated 999px pill soup.
+ * Typography: Native Apple system sans (-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui);
+ *   strict tabular-nums monospace strictly for prices, percentages, dates, and indicators.
+ */
+
+/* ---------- Theme tokens (Apple semantic layered surfaces) ---------- */
+
 :root {
-  --page-bg: #e9eef3;
-  --header-bg: #dbe3ec;
-  --card-bg: #ffffff;
-  --border: #cbd5e1;
-  --ink: #0f172a;
-  --muted: #64748b;
-  --accent: #1d4ed8;
-  --up: #16a34a;
-  --down: #e11d48;
+  color-scheme: light;
+
+  --bg: #f5f5f7;
+  --surface: #ffffff;
+  --bg-sub: #fbfbfd;
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --fill: rgba(118, 118, 128, 0.12);
+  --fill-hover: rgba(118, 118, 128, 0.18);
+
+  --fg: #1d1d1f;
+  --fg-2: #6e6e73;
+  --fg-3: #86868b;
+  --line: rgba(0, 0, 0, 0.10);
+  --line-soft: rgba(0, 0, 0, 0.055);
+
+  --accent: #0071e3;
+  --accent-hover: #0060c4;
+  --accent-soft: rgba(0, 113, 227, 0.10);
+
+  --up: #15803d;
+  --up-bg: rgba(21, 128, 61, 0.11);
+  --down: #c92a2a;
+  --down-bg: rgba(201, 42, 42, 0.10);
+  --zs: #0071e3;
+  --dev: #b45309;
+  --dev-bg: rgba(180, 83, 9, 0.11);
+  --poc: #6d28d9;
+
+  --active-bg: #1d1d1f;
+  --active-fg: #ffffff;
+  --seg-thumb: #ffffff;
+  --seg-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 1px 1px rgba(0, 0, 0, 0.04);
+  --panel-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --header-glass: rgba(255, 255, 255, 0.82);
+
+  /* Compatibility aliases */
+  --page-bg: var(--bg);
+  --header-bg: var(--surface);
+  --card-bg: var(--surface);
+  --border: var(--line);
+  --ink: var(--fg);
+  --muted: var(--fg-2);
 }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #000000;
+  --surface: #1c1c1e;
+  --bg-sub: #242426;
+  --bg-hover: rgba(255, 255, 255, 0.07);
+  --fill: rgba(120, 120, 128, 0.28);
+  --fill-hover: rgba(120, 120, 128, 0.38);
+
+  --fg: #f5f5f7;
+  --fg-2: #98989d;
+  --fg-3: #6e6e73;
+  --line: rgba(255, 255, 255, 0.12);
+  --line-soft: rgba(255, 255, 255, 0.07);
+
+  --accent: #0a84ff;
+  --accent-hover: #409cff;
+  --accent-soft: rgba(10, 132, 255, 0.16);
+
+  --up: #30d158;
+  --up-bg: rgba(48, 209, 88, 0.16);
+  --down: #ff453a;
+  --down-bg: rgba(255, 69, 58, 0.16);
+  --zs: #64d2ff;
+  --dev: #ffd60a;
+  --dev-bg: rgba(255, 214, 10, 0.15);
+  --poc: #bf5af2;
+
+  --active-bg: #f5f5f7;
+  --active-fg: #1d1d1f;
+  --seg-thumb: #3a3a3c;
+  --seg-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
+  --panel-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  --header-glass: rgba(28, 28, 30, 0.80);
+}
+
+/* ---------- Base ---------- */
 
 * {
   box-sizing: border-box;
@@ -18,13 +103,15 @@
 
 html,
 body {
-  background: var(--page-bg);
-  color: var(--ink);
+  background: var(--bg);
+  color: var(--fg);
   font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
-    Arial, sans-serif;
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Segoe UI", system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 a {
@@ -36,7 +123,30 @@ a:hover {
   text-decoration: underline;
 }
 
-/* ---------- Layout ---------- */
+button,
+a,
+select,
+input {
+  touch-action: manipulation;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- Shell & translucent macOS-style header ---------- */
 
 .app-shell {
   min-height: 100vh;
@@ -45,9 +155,14 @@ a:hover {
 }
 
 .header-bar {
-  background: var(--header-bg);
-  border-bottom: 1px solid var(--border);
-  padding: 8px 14px;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--header-glass);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid var(--line);
+  padding: 10px 20px;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -55,29 +170,89 @@ a:hover {
 }
 
 .header-title {
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+/* Recessed Apple segmented navigation track */
+.nav-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--fill);
+}
+
+.nav-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-2);
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background 150ms cubic-bezier(0.2, 0, 0, 1),
+    color 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.nav-tab:hover {
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.nav-tab.active {
+  background: var(--seg-thumb);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: var(--seg-thumb-shadow);
 }
 
 .header-spacer {
   flex: 1;
 }
 
+.topbar-action {
+  background: var(--fill);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--fg);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 12px;
+  white-space: nowrap;
+  transition: background 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.topbar-action:hover {
+  background: var(--fill-hover);
+}
+
 .main-content {
   flex: 1;
-  padding: 12px 14px;
-  max-width: none;
+  padding: 16px 20px 28px;
   width: 100%;
   margin: 0 auto;
+}
+
+.page-pad {
+  padding: 0;
 }
 
 /* ---------- Deep view layout ---------- */
 
 .deep-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) 348px;
+  gap: 16px;
   align-items: start;
 }
 
@@ -87,123 +262,169 @@ a:hover {
   }
 }
 
-/* ---------- Tabs ---------- */
+/* ---------- Apple segmented controls & tabs ---------- */
 
+.seg-control,
 .tab-bar {
-  display: flex;
-  gap: 6px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--fill);
   flex-wrap: wrap;
 }
 
+.seg-btn,
 .tab-button {
   background: transparent;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 6px 6px 0 0;
-  color: var(--muted);
+  border: none;
+  border-radius: 7px;
+  color: var(--fg-2);
   cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 8px 14px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 5px 12px;
+  transition:
+    background 150ms cubic-bezier(0.2, 0, 0, 1),
+    color 150ms cubic-bezier(0.2, 0, 0, 1);
 }
 
+.seg-btn:hover,
 .tab-button:hover {
-  color: var(--ink);
-  background: rgba(255, 255, 255, 0.55);
+  color: var(--fg);
 }
 
+.seg-btn.active,
 .tab-button.active {
-  background: var(--card-bg);
-  border-color: var(--border);
-  color: var(--accent);
-  margin-bottom: -1px;
+  background: var(--seg-thumb);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: var(--seg-thumb-shadow);
 }
 
-/* ---------- Cards ---------- */
+/* ---------- Panels / Cards (clean Apple grouped surfaces) ---------- */
 
 .card {
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 15px 17px;
+  box-shadow: var(--panel-shadow);
 }
 
 .card-title {
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted);
+  letter-spacing: 0.04em;
+  color: var(--fg-2);
   margin-bottom: 10px;
 }
 
-/* ---------- Badges ---------- */
+/* Divided sections inside one unified rounded panel (no card-in-card!) */
+.panel-section {
+  padding: 13px 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.panel-section:first-child {
+  border-top: none;
+}
+
+/* ---------- Semantic status tags (quiet Apple tints, 6px corners) ---------- */
 
 .badge {
-  display: inline-block;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  padding: 2px 10px;
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--line-soft);
+  padding: 2px 8px;
+  font-size: 11.5px;
   font-weight: 600;
-  background: var(--card-bg);
-  color: var(--ink);
+  line-height: 1.4;
+  background: var(--fill);
+  color: var(--fg);
 }
 
 .badge.up {
-  color: #ffffff;
-  background: var(--up);
-  border-color: var(--up);
+  color: var(--up);
+  background: var(--up-bg);
+  border-color: transparent;
 }
 
 .badge.down {
-  color: #ffffff;
-  background: var(--down);
-  border-color: var(--down);
+  color: var(--down);
+  background: var(--down-bg);
+  border-color: transparent;
+}
+
+.badge.warn {
+  color: var(--dev);
+  background: var(--dev-bg);
+  border-color: transparent;
 }
 
 .badge.neutral {
-  background: #f1f5f9;
-  color: var(--muted);
+  background: var(--fill);
+  color: var(--fg-2);
+  border-color: transparent;
 }
 
 /* ---------- Buttons & inputs ---------- */
 
 .btn {
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--fg);
   cursor: pointer;
+  font-family: inherit;
   font-size: 13px;
-  font-weight: 600;
-  padding: 7px 14px;
+  font-weight: 500;
+  padding: 6px 13px;
+  transition:
+    background 150ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 150ms cubic-bezier(0.2, 0, 0, 1);
 }
 
-.btn:hover {
-  background: #f8fafc;
+.btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #ffffff;
+  font-weight: 600;
 }
 
-.btn.primary:hover {
-  background: #1e40af;
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .input,
 select.input {
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--fg);
+  font-family: inherit;
   font-size: 13px;
-  padding: 7px 10px;
+  padding: 6px 11px;
+  transition: border-color 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.input:focus,
+select.input:focus {
+  border-color: var(--accent);
 }
 
 /* ---------- Responsive grid ---------- */
@@ -226,9 +447,7 @@ select.input {
 }
 
 @media (max-width: 1100px) {
-  .grid.cols-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  .grid.cols-4,
   .grid.cols-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -241,19 +460,39 @@ select.input {
     grid-template-columns: 1fr;
   }
 
+  .header-bar {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+
   .main-content {
-    padding: 10px;
+    padding: 12px 12px 24px;
+  }
+
+  .nav-tab,
+  .topbar-action,
+  .btn,
+  .input,
+  select.input,
+  .seg-btn,
+  .tab-button {
+    min-height: 38px;
   }
 }
 
-/* ---------- Misc ---------- */
+/* ---------- Utility & data typography ---------- */
 
 .muted {
-  color: var(--muted);
+  color: var(--fg-2);
 }
 
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+table {
+  font-variant-numeric: tabular-nums;
 }
 
 .stack {
@@ -268,12 +507,61 @@ select.input {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* ---------- Chan Theory recursive nesting & Price Ladder ---------- */
+
+.nest-row {
+  padding: 7px 0;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12.5px;
+}
+
+.nest-row:first-of-type {
+  border-top: none;
+  padding-top: 2px;
+}
+
+.nest-l2 {
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+  margin-left: 4px;
+}
+
+.nest-l3 {
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+  margin-left: 16px;
+}
+
+.price-ladder {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.price-ladder td {
+  padding: 5px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.price-ladder tr:first-child td {
+  border-top: none;
+}
+
+.price-ladder tr.live-row td {
+  border-top: 1.5px solid var(--fg);
+  border-bottom: 1.5px solid var(--fg);
+  padding: 6px 0;
+  color: var(--fg);
+  font-weight: 600;
+}
+
 /* ---------- Markdown report (MarkdownView) ---------- */
 
 .md-report {
   font-size: 13.5px;
-  line-height: 1.55;
-  color: var(--ink);
+  line-height: 1.6;
+  color: var(--fg);
 }
 
 .md-report h1,
@@ -283,38 +571,38 @@ select.input {
 .md-report h5,
 .md-report h6 {
   line-height: 1.3;
-  color: var(--ink);
+  letter-spacing: -0.015em;
+  color: var(--fg);
 }
 
 .md-report h1 {
-  font-size: 22px;
+  font-size: 21px;
   margin: 4px 0 14px;
   padding-bottom: 8px;
-  border-bottom: 2px solid var(--border);
+  border-bottom: 1px solid var(--line);
 }
 
 .md-report h2 {
-  font-size: 17px;
-  margin: 26px 0 12px;
+  font-size: 16.5px;
+  margin: 24px 0 10px;
   padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line-soft);
 }
 
 .md-report h3 {
   font-size: 14.5px;
-  margin: 18px 0 8px;
+  margin: 16px 0 8px;
 }
 
 .md-report h4,
 .md-report h5,
 .md-report h6 {
   font-size: 13.5px;
-  margin: 14px 0 6px;
+  margin: 12px 0 6px;
 }
 
 .md-report p {
   margin: 10px 0;
-  line-height: 1.55;
 }
 
 .md-report ul,
@@ -325,31 +613,25 @@ select.input {
 
 .md-report li {
   margin: 3px 0;
-  line-height: 1.55;
-}
-
-.md-report li > ul,
-.md-report li > ol {
-  margin: 3px 0;
 }
 
 .md-report code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
-  background: #f1f5f9;
-  border: 1px solid #e2e8f0;
-  border-radius: 4px;
+  background: var(--fill);
+  border-radius: 5px;
   padding: 1px 5px;
 }
 
 .md-report hr {
   border: none;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
   margin: 20px 0;
 }
 
 .md-report-img {
-  color: var(--muted);
+  color: var(--fg-2);
   font-style: italic;
   font-size: 12.5px;
   margin: 8px 0;
@@ -359,35 +641,38 @@ select.input {
   overflow: auto;
   max-height: 60vh;
   margin: 12px 0 16px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
 
 .md-report-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
+  background: var(--surface);
 }
 
 .md-report-table th {
   position: sticky;
   top: 0;
-  background: #f1f5f9;
+  background: var(--bg-sub);
+  color: var(--fg-2);
   text-align: left;
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 
 .md-report-table td {
-  padding: 7px 12px;
-  border-bottom: 1px solid #eef2f6;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
   vertical-align: top;
 }
 
-.md-report-table tbody tr:nth-child(even) {
-  background: #f8fafc;
+.md-report-table tbody tr:hover {
+  background: var(--bg-hover);
 }
 
 .md-report-table tbody tr:last-child td {
@@ -400,7 +685,9 @@ select.input {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(15, 23, 42, 0.55);
+  background: rgba(0, 0, 0, 0.45);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -408,9 +695,10 @@ select.input {
 }
 
 .report-modal {
-  background: var(--card-bg);
-  border-radius: 10px;
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.24);
   max-width: 960px;
   width: 92vw;
   max-height: 88vh;
@@ -425,15 +713,16 @@ select.input {
   gap: 10px;
   flex-wrap: wrap;
   padding: 14px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--card-bg);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
   position: sticky;
   top: 0;
 }
 
 .report-modal-title {
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.015em;
 }
 
 .report-modal-meta {
@@ -444,7 +733,7 @@ select.input {
   gap: 8px;
   flex-wrap: wrap;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--fg-2);
 }
 
 .report-modal-body {

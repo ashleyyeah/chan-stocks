@@ -45,6 +45,118 @@ import {
   type ChanOverlayOptions,
 } from "@/lib/chanOverlayPrimitive";
 
+// ---------- light/dark chart theming (hairline workspace) ----------
+
+/**
+ * Tracks the active hairline theme: reads `data-theme` off <html> and
+ * follows "chan-theme-change" events dispatched by ThemeToggle so canvas
+ * charts re-theme without a reload. Initial state is always false (light) so
+ * server and first client renders agree; the mount effect syncs from the
+ * pre-paint theme applied in layout.tsx.
+ */
+function useIsDarkTheme(): boolean {
+  const [isDark, setIsDark] = useState<boolean>(false);
+
+  useEffect(() => {
+    const sync = () => {
+      setIsDark(document.documentElement.dataset.theme === "dark");
+    };
+    sync();
+    window.addEventListener("chan-theme-change", sync);
+    return () => window.removeEventListener("chan-theme-change", sync);
+  }, []);
+
+  return isDark;
+}
+
+/** Chart chrome + candle colors for the active theme. */
+interface ChartPalette {
+  chartBg: string;
+  chartText: string;
+  grid: string;
+  scaleBorder: string;
+  candleUpFill: string;
+  candleUpBorder: string;
+  candleDown: string;
+  pmo: string;
+  oscillator: string;
+}
+
+function chartPalette(dark: boolean): ChartPalette {
+  return dark
+    ? {
+        chartBg: "#0c0d0f",
+        chartText: "#a0a6ae",
+        grid: "#181b21",
+        scaleBorder: "#272b33",
+        candleUpFill: "#0c0d0f",
+        candleUpBorder: "#e2e8f0",
+        candleDown: "#f87171",
+        pmo: "#eceef0",
+        oscillator: "#cbd5e1",
+      }
+    : {
+        chartBg: "#ffffff",
+        chartText: "#334155",
+        grid: "#f1f5f9",
+        scaleBorder: "#d4d4d0",
+        candleUpFill: "#ffffff",
+        candleUpBorder: "#111111",
+        candleDown: "#b91c1c",
+        pmo: "#111111",
+        oscillator: "#334155",
+      };
+}
+
+/**
+ * Auxiliary indicator line colors (MAs, PMO signal, MACD, Stoch %K/%D, MACD
+ * histogram). Dark variants brighten the same hue families for legibility on
+ * the dark hairline surface.
+ */
+interface IndicatorColors {
+  ema21: string;
+  sma50: string;
+  sma120: string;
+  sma200: string;
+  pmoSignal: string;
+  macd: string;
+  macdSignal: string;
+  macdHistPos: string;
+  macdHistNeg: string;
+  stochK: string;
+  stochD: string;
+}
+
+function indicatorColors(dark: boolean): IndicatorColors {
+  return dark
+    ? {
+        ema21: "#e879f9",
+        sma50: "#60a5fa",
+        sma120: "#4ade80",
+        sma200: "#fbbf24",
+        pmoSignal: "#f87171",
+        macd: "#60a5fa",
+        macdSignal: "#fbbf24",
+        macdHistPos: "#2dd4bf",
+        macdHistNeg: "#94a3b8",
+        stochK: "#60a5fa",
+        stochD: "#fbbf24",
+      }
+    : {
+        ema21: "#c026d3",
+        sma50: "#2563eb",
+        sma120: "#15803d",
+        sma200: "#d97706",
+        pmoSignal: "#b91c1c",
+        macd: "#2563eb",
+        macdSignal: "#d97706",
+        macdHistPos: "#0d9488",
+        macdHistNeg: "#64748b",
+        stochK: "#2563eb",
+        stochD: "#d97706",
+      };
+}
+
 interface MultiPaneChartProps {
   symbol: string;
   timeframe: Timeframe;
@@ -180,21 +292,22 @@ function fallbackPaneTops(height: number): number[] {
   return tops;
 }
 
-// Compact StockCharts-style badge for the per-pane overlay labels.
+// Compact StockCharts-style badge for the per-pane overlay labels; theme-aware
+// via CSS variables so it flips with the hairline workspace.
 const PANE_OVERLAY_STYLE: CSSProperties = {
   position: "absolute",
-  left: 6,
+  left: 8,
   zIndex: 2,
   pointerEvents: "none",
   display: "inline-flex",
   alignItems: "center",
   gap: 8,
-  padding: "1px 6px",
-  borderRadius: 3,
-  background: "rgba(255, 255, 255, 0.85)",
-  color: "#0f172a",
+  padding: "2px 7px",
+  borderRadius: 5,
+  background: "var(--surface)",
+  color: "var(--fg)",
   fontSize: 10.5,
-  lineHeight: 1.2,
+  lineHeight: 1.25,
   whiteSpace: "nowrap",
   fontVariantNumeric: "tabular-nums",
 };
@@ -208,21 +321,21 @@ const CHAN_TOGGLE_LABELS: Record<keyof ChanOverlayOptions, string> = {
   showSignals: "Signals",
 };
 
-// Compact pill-toggle style shared by the overlay toggles, the Weekly Box
-// toggle, and the Legend button in the header strip.
-function togglePillStyle(active: boolean): CSSProperties {
+// Refined Apple-style rounded toggle button (7px corners, longhand border props only).
+function toggleStyle(active: boolean): CSSProperties {
   return {
     borderWidth: 1,
     borderStyle: "solid",
-    borderColor: active ? "#2563eb" : "#cbd5e1",
-    background: active ? "rgba(37, 99, 235, 0.1)" : "#f8fafc",
-    color: active ? "#1d4ed8" : "#64748b",
-    borderRadius: 999,
-    padding: "1px 10px",
-    fontSize: 11,
-    fontWeight: 600,
-    lineHeight: 1.4,
+    borderColor: active ? "var(--accent)" : "var(--line)",
+    background: active ? "var(--accent-soft)" : "var(--surface)",
+    color: active ? "var(--accent)" : "var(--fg-2)",
+    borderRadius: 7,
+    padding: "3px 10px",
+    fontSize: 11.5,
+    fontWeight: active ? 600 : 500,
+    lineHeight: 1.35,
     cursor: "pointer",
+    fontFamily: "inherit",
   };
 }
 
@@ -375,6 +488,10 @@ export default function MultiPaneChart({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const refsRef = useRef<ChartRefs | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  // Light/dark theme state for the canvas chart; appliedThemeRef tracks which
+  // palette the chart was last drawn with so we never re-apply (or flash).
+  const isDark = useIsDarkTheme();
+  const appliedThemeRef = useRef<boolean | null>(null);
   // Top offsets (px, relative to the chart container) of Panes 1-6, used to
   // position the StockCharts-style overlay labels.
   const [paneTops, setPaneTops] = useState<number[]>(() =>
@@ -432,26 +549,33 @@ export default function MultiPaneChart({
     const el = containerRef.current;
     if (!el) return;
 
+    // Create with the palette matching the pre-paint theme already on <html>
+    // so Dark mode never paints a white chart on first frame.
+    const initialDark = document.documentElement.dataset.theme === "dark";
+    appliedThemeRef.current = initialDark;
+    const pal = chartPalette(initialDark);
+    const ind = indicatorColors(initialDark);
+
     const chart = createChart(el, {
       width: el.clientWidth || 800,
       height,
       layout: {
-        background: { type: ColorType.Solid, color: "#ffffff" },
-        textColor: "#334155",
+        background: { type: ColorType.Solid, color: pal.chartBg },
+        textColor: pal.chartText,
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: "#f1f5f9" },
-        horzLines: { color: "#f1f5f9" },
+        vertLines: { color: pal.grid },
+        horzLines: { color: pal.grid },
       },
       rightPriceScale: {
-        borderColor: "#cbd5e1",
+        borderColor: pal.scaleBorder,
         scaleMargins: { top: 0.08, bottom: 0.08 },
       },
       timeScale: {
-        borderColor: "#cbd5e1",
+        borderColor: pal.scaleBorder,
         timeVisible: timeframe === "1Hour",
-        rightOffset: 4,
+        rightOffset: 8,
         barSpacing: 8,
       },
       crosshair: {
@@ -465,12 +589,12 @@ export default function MultiPaneChart({
     const candle = chart.addSeries(
       CandlestickSeries,
       {
-        upColor: "#ffffff",
-        borderUpColor: "#111827",
-        wickUpColor: "#111827",
-        downColor: "#b91c1c",
-        borderDownColor: "#b91c1c",
-        wickDownColor: "#b91c1c",
+        upColor: pal.candleUpFill,
+        borderUpColor: pal.candleUpBorder,
+        wickUpColor: pal.candleUpBorder,
+        downColor: pal.candleDown,
+        borderDownColor: pal.candleDown,
+        wickDownColor: pal.candleDown,
         borderVisible: true,
         priceLineVisible: false,
       },
@@ -479,22 +603,22 @@ export default function MultiPaneChart({
 
     const ema21 = chart.addSeries(
       LineSeries,
-      { color: "#c026d3", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.ema21, lineWidth: 1, ...MA_LINE_OPTS },
       0,
     );
     const sma50 = chart.addSeries(
       LineSeries,
-      { color: "#2563eb", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.sma50, lineWidth: 1, ...MA_LINE_OPTS },
       0,
     );
     const sma120 = chart.addSeries(
       LineSeries,
-      { color: "#15803d", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.sma120, lineWidth: 1, ...MA_LINE_OPTS },
       0,
     );
     const sma200 = chart.addSeries(
       LineSeries,
-      { color: "#d97706", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.sma200, lineWidth: 1, ...MA_LINE_OPTS },
       0,
     );
 
@@ -509,12 +633,12 @@ export default function MultiPaneChart({
     // --- Pane 1: PMO(35,20,10) ---
     const pmo = chart.addSeries(
       LineSeries,
-      { color: "#0f172a", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: pal.pmo, lineWidth: 1, ...MA_LINE_OPTS },
       1,
     );
     const pmoSignal = chart.addSeries(
       LineSeries,
-      { color: "#b91c1c", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.pmoSignal, lineWidth: 1, ...MA_LINE_OPTS },
       1,
     );
 
@@ -522,7 +646,7 @@ export default function MultiPaneChart({
     const macdHist = chart.addSeries(
       HistogramSeries,
       {
-        color: "#0d9488", // teal default; per-bar slate override set with data
+        color: ind.macdHistPos, // default; per-bar sign override set with data
         priceLineVisible: false,
         lastValueVisible: false,
       },
@@ -530,19 +654,19 @@ export default function MultiPaneChart({
     );
     const macd = chart.addSeries(
       LineSeries,
-      { color: "#2563eb", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.macd, lineWidth: 1, ...MA_LINE_OPTS },
       2,
     );
     const macdSignal = chart.addSeries(
       LineSeries,
-      { color: "#d97706", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.macdSignal, lineWidth: 1, ...MA_LINE_OPTS },
       2,
     );
 
     // --- Pane 3: RSI(14) with 30/70 references ---
     const rsi = chart.addSeries(
       LineSeries,
-      { color: "#334155", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: pal.oscillator, lineWidth: 1, ...MA_LINE_OPTS },
       3,
     );
     rsi.createPriceLine({
@@ -563,7 +687,7 @@ export default function MultiPaneChart({
     // --- Pane 4: CCI(20) with -100/+100 references ---
     const cci = chart.addSeries(
       LineSeries,
-      { color: "#334155", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: pal.oscillator, lineWidth: 1, ...MA_LINE_OPTS },
       4,
     );
     cci.createPriceLine({
@@ -584,12 +708,12 @@ export default function MultiPaneChart({
     // --- Pane 5: Slow Stochastic(14,3) ---
     const stochK = chart.addSeries(
       LineSeries,
-      { color: "#2563eb", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.stochK, lineWidth: 1, ...MA_LINE_OPTS },
       5,
     );
     const stochD = chart.addSeries(
       LineSeries,
-      { color: "#d97706", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: ind.stochD, lineWidth: 1, ...MA_LINE_OPTS },
       5,
     );
     stochK.createPriceLine({
@@ -610,7 +734,7 @@ export default function MultiPaneChart({
     // --- Pane 6: StochRSI(14) with 0.2/0.8 references ---
     const stochRsi = chart.addSeries(
       LineSeries,
-      { color: "#334155", lineWidth: 1, ...MA_LINE_OPTS },
+      { color: pal.oscillator, lineWidth: 1, ...MA_LINE_OPTS },
       6,
     );
     stochRsi.createPriceLine({
@@ -722,6 +846,52 @@ export default function MultiPaneChart({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // ---------- light/dark theme application ----------
+  useEffect(() => {
+    const refs = refsRef.current;
+    if (!refs || appliedThemeRef.current === isDark) return;
+    appliedThemeRef.current = isDark;
+
+    const pal = chartPalette(isDark);
+    const ind = indicatorColors(isDark);
+
+    refs.chart.applyOptions({
+      layout: {
+        background: { type: ColorType.Solid, color: pal.chartBg },
+        textColor: pal.chartText,
+      },
+      grid: {
+        vertLines: { color: pal.grid },
+        horzLines: { color: pal.grid },
+      },
+      rightPriceScale: { borderColor: pal.scaleBorder },
+      timeScale: { borderColor: pal.scaleBorder },
+    });
+
+    refs.candle.applyOptions({
+      upColor: pal.candleUpFill,
+      borderUpColor: pal.candleUpBorder,
+      wickUpColor: pal.candleUpBorder,
+      downColor: pal.candleDown,
+      borderDownColor: pal.candleDown,
+      wickDownColor: pal.candleDown,
+    });
+
+    refs.ema21.applyOptions({ color: ind.ema21 });
+    refs.sma50.applyOptions({ color: ind.sma50 });
+    refs.sma120.applyOptions({ color: ind.sma120 });
+    refs.sma200.applyOptions({ color: ind.sma200 });
+    refs.pmo.applyOptions({ color: pal.pmo });
+    refs.pmoSignal.applyOptions({ color: ind.pmoSignal });
+    refs.macd.applyOptions({ color: ind.macd });
+    refs.macdSignal.applyOptions({ color: ind.macdSignal });
+    refs.rsi.applyOptions({ color: pal.oscillator });
+    refs.cci.applyOptions({ color: pal.oscillator });
+    refs.stochK.applyOptions({ color: ind.stochK });
+    refs.stochD.applyOptions({ color: ind.stochD });
+    refs.stochRsi.applyOptions({ color: pal.oscillator });
+  }, [isDark]);
+
   // ---------- height updates ----------
   useEffect(() => {
     refsRef.current?.chart.applyOptions({ height });
@@ -805,6 +975,7 @@ export default function MultiPaneChart({
     refs.pmo.setData(extractLineData(series, "pmo"));
     refs.pmoSignal.setData(extractLineData(series, "pmo_signal"));
 
+    const ind = indicatorColors(isDark);
     const histData: { time: Time; value: number; color: string }[] = [];
     for (const p of series) {
       const v = p.macd_hist;
@@ -812,7 +983,7 @@ export default function MultiPaneChart({
       histData.push({
         time: toChartTime(p.time),
         value: v,
-        color: v >= 0 ? "#0d9488" : "#64748b",
+        color: v >= 0 ? ind.macdHistPos : ind.macdHistNeg,
       });
     }
     refs.macdHist.setData(histData);
@@ -835,7 +1006,7 @@ export default function MultiPaneChart({
     const stochRsiData = extractLineData(series, "stoch_rsi_14");
     refs.stochRsi.setData(stochRsiData);
     refs.stochRsiFill.setData(stochRsiData);
-  }, [series]);
+  }, [series, isDark]);
 
   // ---------- Zhongshu & Watchpoint price lines ----------
   useEffect(() => {
@@ -874,43 +1045,38 @@ export default function MultiPaneChart({
         : null;
 
     const zs = chan?.active_zhongshu ?? null;
+    const watchpoint = pivots?.breakdown_level ?? null;
+    // Deduplicate Watchpoint when it lands on the exact same price as ZD.
+    const watchMatchesZd =
+      zs != null &&
+      watchpoint != null &&
+      zs.zd > 0 &&
+      Math.abs(watchpoint - zs.zd) / zs.zd < 0.001;
+
+    // Keep the right axis uncluttered: show ZG, ZD (merged with Watchpoint when
+    // identical), and Watchpoint only when distinct. Outer GG/DD already appear
+    // via the dashed envelope box and the sidebar Price Ladder.
     if (zs) {
       add(
         zs.zg,
         "#2563eb",
         LineStyle.Dashed,
-        `Resistance ZG${fmtDist(zs.zg, lastClose)}`,
+        `ZG${fmtDist(zs.zg, lastClose)}`,
       );
       add(
         zs.zd,
-        "#2563eb",
+        watchMatchesZd ? "#ea580c" : "#2563eb",
         LineStyle.Dashed,
-        `Support ZD${fmtDist(zs.zd, lastClose)}`,
+        `${watchMatchesZd ? "ZD·Watch" : "ZD"}${fmtDist(zs.zd, lastClose)}`,
       );
-      if (Math.abs(zs.gg - zs.zg) > 1e-9) {
-        add(
-          zs.gg,
-          "#93c5fd",
-          LineStyle.Dotted,
-          `Outer High GG${fmtDist(zs.gg, lastClose)}`,
-        );
-      }
-      if (Math.abs(zs.dd - zs.zd) > 1e-9) {
-        add(
-          zs.dd,
-          "#93c5fd",
-          LineStyle.Dotted,
-          `Outer Low DD${fmtDist(zs.dd, lastClose)}`,
-        );
-      }
     }
 
-    if (pivots?.breakdown_level != null) {
+    if (watchpoint != null && !watchMatchesZd) {
       add(
-        pivots.breakdown_level,
+        watchpoint,
         "#ea580c",
         LineStyle.Dashed,
-        `Watchpoint${fmtDist(pivots.breakdown_level, lastClose)}`,
+        `Watch${fmtDist(watchpoint, lastClose)}`,
       );
     }
 
@@ -924,14 +1090,14 @@ export default function MultiPaneChart({
         wzs.zg,
         "#6366f1",
         LineStyle.LargeDashed,
-        `Weekly ZG (周中枢上沿)${fmtDist(wzs.zg, lastClose)}`,
+        `W·ZG${fmtDist(wzs.zg, lastClose)}`,
         2,
       );
       add(
         wzs.zd,
         "#6366f1",
         LineStyle.LargeDashed,
-        `Weekly ZD (周中枢下沿)${fmtDist(wzs.zd, lastClose)}`,
+        `W·ZD${fmtDist(wzs.zd, lastClose)}`,
         2,
       );
     }
@@ -986,14 +1152,16 @@ export default function MultiPaneChart({
       return lastOf(series, key);
     };
 
+    const pal = chartPalette(isDark);
+    const indLabels = indicatorColors(isDark);
     const macdHistNum = pickVal("macd_hist");
     return [
       {
         title: "PMO(35,20,10)",
         values: [
-          { color: "#0f172a", text: fmt(pickVal("pmo")) },
+          { color: pal.pmo, text: fmt(pickVal("pmo")) },
           {
-            color: "#b91c1c",
+            color: indLabels.pmoSignal,
             text: `Signal ${fmt(pickVal("pmo_signal"))}`,
           },
         ],
@@ -1001,37 +1169,37 @@ export default function MultiPaneChart({
       {
         title: "MACD(12,26,9)",
         values: [
-          { color: "#2563eb", text: fmt(pickVal("macd")) },
+          { color: indLabels.macd, text: fmt(pickVal("macd")) },
           {
-            color: "#d97706",
+            color: indLabels.macdSignal,
             text: `Signal ${fmt(pickVal("macd_signal"))}`,
           },
           {
             color:
               macdHistNum != null && macdHistNum >= 0
-                ? "#0d9488"
-                : "#64748b",
+                ? indLabels.macdHistPos
+                : indLabels.macdHistNeg,
             text: `Hist ${fmt(macdHistNum)}`,
           },
         ],
       },
       {
         title: "RSI(14)",
-        values: [{ color: "#334155", text: fmt(pickVal("rsi_14")) }],
+        values: [{ color: pal.oscillator, text: fmt(pickVal("rsi_14")) }],
       },
       {
         title: "CCI(20)",
-        values: [{ color: "#334155", text: fmt(pickVal("cci_20")) }],
+        values: [{ color: pal.oscillator, text: fmt(pickVal("cci_20")) }],
       },
       {
         title: "Slow Stoch(14,3)",
         values: [
           {
-            color: "#2563eb",
+            color: indLabels.stochK,
             text: `%K ${fmt(pickVal("slow_stoch_k"))}`,
           },
           {
-            color: "#d97706",
+            color: indLabels.stochD,
             text: `%D ${fmt(pickVal("slow_stoch_d"))}`,
           },
         ],
@@ -1039,11 +1207,13 @@ export default function MultiPaneChart({
       {
         title: "StochRSI(14)",
         values: [
-          { color: "#334155", text: fmt(pickVal("stoch_rsi_14")) },
+          { color: pal.oscillator, text: fmt(pickVal("stoch_rsi_14")) },
         ],
       },
     ];
-  }, [series, hoveredTime, seriesByTime]);
+  }, [series, hoveredTime, seriesByTime, isDark]);
+
+  const ind = indicatorColors(isDark);
 
   const tfLabel =
     timeframe === "1Week" ? "W" : timeframe === "1Day" ? "D" : "1H";
@@ -1072,16 +1242,16 @@ export default function MultiPaneChart({
         ) : (
           <span className="mono">Close {legend.close}</span>
         )}
-        <span className="mono" style={{ color: "#c026d3" }}>
+        <span className="mono" style={{ color: ind.ema21 }}>
           EMA21 {legend.ema21}
         </span>
-        <span className="mono" style={{ color: "#2563eb" }}>
+        <span className="mono" style={{ color: ind.sma50 }}>
           SMA50 {legend.sma50}
         </span>
-        <span className="mono" style={{ color: "#15803d" }}>
+        <span className="mono" style={{ color: ind.sma120 }}>
           SMA120 {legend.sma120}
         </span>
-        <span className="mono" style={{ color: "#d97706" }}>
+        <span className="mono" style={{ color: ind.sma200 }}>
           SMA200 {legend.sma200}
         </span>
         {(Object.keys(CHAN_TOGGLE_LABELS) as (keyof ChanOverlayOptions)[]).map(
@@ -1091,7 +1261,7 @@ export default function MultiPaneChart({
               type="button"
               aria-pressed={chanToggles[key]}
               onClick={() => toggleChanOverlay(key)}
-              style={togglePillStyle(chanToggles[key])}
+              style={toggleStyle(chanToggles[key])}
             >
               {CHAN_TOGGLE_LABELS[key]}
             </button>
@@ -1102,7 +1272,7 @@ export default function MultiPaneChart({
             type="button"
             aria-pressed={showWeeklyBox}
             onClick={() => setShowWeeklyBox((v) => !v)}
-            style={togglePillStyle(showWeeklyBox)}
+            style={toggleStyle(showWeeklyBox)}
           >
             Weekly Box
           </button>
@@ -1111,7 +1281,7 @@ export default function MultiPaneChart({
           type="button"
           aria-pressed={showLegend}
           onClick={() => setShowLegend((v) => !v)}
-          style={togglePillStyle(showLegend)}
+          style={toggleStyle(showLegend)}
         >
           Legend
         </button>
@@ -1119,7 +1289,13 @@ export default function MultiPaneChart({
       <div style={{ position: "relative" }}>
         <div
           ref={containerRef}
-          style={{ width: "100%", height, border: "1px solid #e2e8f0", borderRadius: 6 }}
+          style={{
+            width: "100%",
+            height,
+            border: "1px solid var(--line)",
+            borderRadius: 10,
+            overflow: "hidden",
+          }}
         />
         {paneLabels.map((pane, i) => (
           <div
@@ -1138,13 +1314,13 @@ export default function MultiPaneChart({
       {showLegend && (
         <div
           style={{
-            marginTop: 8,
-            padding: "8px 10px",
-            background: "#f8fafc",
-            border: "1px solid #e2e8f0",
-            borderRadius: 6,
+            marginTop: 10,
+            padding: "9px 12px",
+            background: "var(--bg-sub)",
+            border: "1px solid var(--line)",
+            borderRadius: 9,
             fontSize: 11,
-            lineHeight: 1.4,
+            lineHeight: 1.45,
             display: "flex",
             flexDirection: "column",
             gap: 6,
@@ -1166,7 +1342,7 @@ export default function MultiPaneChart({
                     color: "#ffffff",
                     fontWeight: 700,
                     padding: "1px 5px",
-                    borderRadius: 3,
+                    borderRadius: 4,
                     fontSize: 10,
                     lineHeight: 1.4,
                     whiteSpace: "nowrap",

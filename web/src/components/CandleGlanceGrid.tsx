@@ -68,6 +68,63 @@ function toChartTime(value: string | number): Time {
   return value as unknown as Time;
 }
 
+// ---------- light/dark theme (hairline workspace) ----------
+
+/**
+ * Tracks the active hairline theme: reads `data-theme` off <html> and follows
+ * "chan-theme-change" events dispatched by ThemeToggle so the mini-chart
+ * canvases re-theme without a reload. Initial state is always false (light)
+ * so server and first client renders agree; the mount effect syncs from the
+ * pre-paint theme applied in layout.tsx.
+ */
+function useIsDarkTheme(): boolean {
+  const [isDark, setIsDark] = useState<boolean>(false);
+
+  useEffect(() => {
+    const sync = () => {
+      setIsDark(document.documentElement.dataset.theme === "dark");
+    };
+    sync();
+    window.addEventListener("chan-theme-change", sync);
+    return () => window.removeEventListener("chan-theme-change", sync);
+  }, []);
+
+  return isDark;
+}
+
+/** Mini-chart canvas + candle colors for the active theme. */
+interface GlancePalette {
+  bg: string;
+  text: string;
+  grid: string;
+  scaleBorder: string;
+  upFill: string;
+  upBorder: string;
+  down: string;
+}
+
+function glancePalette(dark: boolean): GlancePalette {
+  return dark
+    ? {
+        bg: "#0c0d0f",
+        text: "#a0a6ae",
+        grid: "#1b1e24",
+        scaleBorder: "#272b33",
+        upFill: "#0c0d0f",
+        upBorder: "#e2e8f0",
+        down: "#f87171",
+      }
+    : {
+        bg: "#ffffff",
+        text: "#525252",
+        grid: "#e7e7e3",
+        scaleBorder: "#d4d4d0",
+        upFill: "#ffffff",
+        upBorder: "#111111",
+        down: "#b91c1c",
+      };
+}
+
 // ---------- badges ----------
 
 const TREND_LABEL: Record<TrendState, string> = {
@@ -97,6 +154,11 @@ function GlanceCard({
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  // Tracks which palette the mini-chart was last drawn with so theme
+  // application is idempotent and never flashes the wrong surface.
+  const appliedThemeRef = useRef<boolean | null>(null);
+  const isDark = useIsDarkTheme();
   const [bars, setBars] = useState<OhlcvBar[] | null>(null);
   const [analysis, setAnalysis] = useState<TickerAnalysis | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -137,35 +199,46 @@ function GlanceCard({
     const el = containerRef.current;
     if (!el || !bars) return;
 
+    // Create with the palette matching the pre-paint theme already on <html>
+    // so Dark mode never paints a white mini-chart on first frame.
+    const initialDark = document.documentElement.dataset.theme === "dark";
+    appliedThemeRef.current = initialDark;
+    const t = glancePalette(initialDark);
+
     const chart = createChart(el, {
       width: el.clientWidth || 260,
       height: 150,
       layout: {
-        background: { type: ColorType.Solid, color: "#ffffff" },
-        textColor: "#64748b",
+        background: { type: ColorType.Solid, color: t.bg },
+        textColor: t.text,
         fontSize: 9,
       },
       grid: {
         vertLines: { visible: false },
-        horzLines: { color: "#f1f5f9" },
+        horzLines: { color: t.grid },
       },
-      rightPriceScale: { borderColor: "#e2e8f0" },
-      timeScale: { borderColor: "#e2e8f0", fixLeftEdge: true, fixRightEdge: true },
+      rightPriceScale: { borderColor: t.scaleBorder },
+      timeScale: {
+        borderColor: t.scaleBorder,
+        fixLeftEdge: true,
+        fixRightEdge: true,
+      },
       handleScroll: false,
       handleScale: false,
     });
     chartRef.current = chart;
 
     const candle = chart.addSeries(CandlestickSeries, {
-      upColor: "#ffffff",
-      borderUpColor: "#111827",
-      wickUpColor: "#111827",
-      downColor: "#b91c1c",
-      borderDownColor: "#b91c1c",
-      wickDownColor: "#b91c1c",
+      upColor: t.upFill,
+      borderUpColor: t.upBorder,
+      wickUpColor: t.upBorder,
+      downColor: t.down,
+      borderDownColor: t.down,
+      wickDownColor: t.down,
       priceLineVisible: false,
       lastValueVisible: false,
     });
+    candleRef.current = candle;
 
     const candleData = bars.flatMap((b) =>
       b.open == null || b.high == null || b.low == null || b.close == null
@@ -249,9 +322,36 @@ function GlanceCard({
     return () => {
       observer.disconnect();
       chartRef.current = null;
+      candleRef.current = null;
       chart.remove();
     };
   }, [bars, analysis, timeframe]);
+
+  // ---------- light/dark theme application ----------
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || appliedThemeRef.current === isDark) return;
+    appliedThemeRef.current = isDark;
+
+    const t = glancePalette(isDark);
+    chart.applyOptions({
+      layout: {
+        background: { type: ColorType.Solid, color: t.bg },
+        textColor: t.text,
+      },
+      grid: { vertLines: { visible: false }, horzLines: { color: t.grid } },
+      rightPriceScale: { borderColor: t.scaleBorder },
+      timeScale: { borderColor: t.scaleBorder },
+    });
+    candleRef.current?.applyOptions({
+      upColor: t.upFill,
+      borderUpColor: t.upBorder,
+      wickUpColor: t.upBorder,
+      downColor: t.down,
+      borderDownColor: t.down,
+      wickDownColor: t.down,
+    });
+  }, [isDark]);
 
   const latestClose =
     bars && bars.length > 0 ? bars[bars.length - 1]?.close ?? null : null;
