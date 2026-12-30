@@ -228,7 +228,7 @@ def create_app(
     # Latest-bar-keyed in-memory cache for walk-forward backtests: a repeat
     # request with identical params and no newer cached bar returns instantly.
     # Bounded FIFO (dict insertion order): evict the oldest entry when full.
-    _backtest_cache: dict[tuple[str, int, int, float, str], dict] = {}
+    _backtest_cache: dict[tuple[str, int, int, float, str, str, str], dict] = {}
     _backtest_cache_lock = threading.Lock()
     _BACKTEST_CACHE_MAX_ENTRIES = 64
 
@@ -569,6 +569,8 @@ def create_app(
         step: int = 5,
         warmup: int = 260,
         sgov_yield: float = 0.04,
+        start_date: str | None = None,
+        end_date: str | None = None,
     ) -> dict:
         """Zero-lookahead walk-forward backtest of portfolio-rule variants."""
         sym = symbol.upper()
@@ -587,26 +589,33 @@ def create_app(
                 ),
             )
         # Cache key includes the latest bar timestamp: any new session's bar
-        # (or param change) naturally misses and recomputes.
+        # (or param change / selected date window) naturally misses and recomputes.
         cache_key = (
             sym,
             step,
             warmup,
             round(sgov_yield, 6),
             daily_df.index[-1].isoformat(),
+            start_date or "",
+            end_date or "",
         )
         with _backtest_cache_lock:
             cached = _backtest_cache.get(cache_key)
         if cached is not None:
             return cached
 
-        report = run_walk_forward_backtest(
-            daily_df,
-            sym,
-            step_days=step,
-            warmup_bars=warmup,
-            sgov_annual_yield=sgov_yield,
-        )
+        try:
+            report = run_walk_forward_backtest(
+                daily_df,
+                sym,
+                step_days=step,
+                warmup_bars=warmup,
+                sgov_annual_yield=sgov_yield,
+                start_date=start_date,
+                end_date=end_date,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         result = report.model_dump()
         with _backtest_cache_lock:
             if len(_backtest_cache) >= _BACKTEST_CACHE_MAX_ENTRIES:

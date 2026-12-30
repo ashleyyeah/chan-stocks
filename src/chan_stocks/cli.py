@@ -135,6 +135,20 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Annual SGOV cash yield used for the defensive sleeve (default: 0.04).",
     )
     backtest_parser.add_argument(
+        "--start",
+        default=None,
+        metavar="YYYY-MM-DD",
+        dest="start",
+        help="Optional window start date (Day 0); earlier bars stay as warmup context.",
+    )
+    backtest_parser.add_argument(
+        "--end",
+        default=None,
+        metavar="YYYY-MM-DD",
+        dest="end",
+        help="Optional window end date; later bars are never seen (default: latest bar).",
+    )
+    backtest_parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -240,6 +254,8 @@ def _cmd_backtest(args: argparse.Namespace, config_path: str | None) -> int:
         step_days=args.step,
         warmup_bars=args.warmup,
         sgov_annual_yield=args.sgov_yield,
+        start_date=args.start,
+        end_date=args.end,
     )
 
     if args.as_json:

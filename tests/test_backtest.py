@@ -120,6 +120,74 @@ def test_insufficient_bars_raises(v_shape_df: pd.DataFrame) -> None:
         run_walk_forward_backtest(v_shape_df, "TEST", step_days=10, warmup_bars=500)
 
 
+def test_backtest_dynamic_start_and_end_date_preserves_warmup_and_equivalence(
+    v_shape_df: pd.DataFrame,
+) -> None:
+    """A dynamic start/end window keeps every bar before `start_date` as warmup
+    (Day 0 is already fully warmed), caps the report at `end_date`, restarts
+    equity at $100k on Day 0, and stays bit-exact between the incremental and
+    legacy reference paths."""
+    warmup = 120
+    start_idx = 220
+    end_idx = 360
+    start_date = v_shape_df.index[start_idx].strftime("%Y-%m-%d")
+    end_date = v_shape_df.index[end_idx].strftime("%Y-%m-%d")
+
+    report = run_walk_forward_backtest(
+        v_shape_df,
+        "TEST",
+        step_days=10,
+        warmup_bars=warmup,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+    # Window bounds: Day 0 on/after start_date, last evaluation on/before end_date.
+    assert report.start_date >= start_date
+    assert report.end_date <= end_date
+    # Selectable-window metadata reflects the FULL frame, not the truncated one.
+    assert report.min_start_date == v_shape_df.index[warmup].strftime("%Y-%m-%d")
+    assert report.max_end_date == v_shape_df.index[-1].strftime("%Y-%m-%d")
+
+    # Equity starts at exactly $100,000 ON Day 0 (first evaluation point).
+    for r in report.results:
+        assert len(r.equity_curve) == report.bars_evaluated
+        assert r.equity_curve[0].equity == 100000.0
+        assert r.equity_curve[0].date >= start_date
+        assert r.equity_curve[-1].date <= end_date
+
+    # Bit-exact incremental vs legacy equivalence with the window applied.
+    fast = run_walk_forward_backtest(
+        v_shape_df,
+        "TEST",
+        step_days=10,
+        warmup_bars=warmup,
+        start_date=start_date,
+        end_date=end_date,
+        _incremental=True,
+    )
+    legacy = run_walk_forward_backtest(
+        v_shape_df,
+        "TEST",
+        step_days=10,
+        warmup_bars=warmup,
+        start_date=start_date,
+        end_date=end_date,
+        _incremental=False,
+    )
+    assert fast.model_dump() == legacy.model_dump()
+
+    # Invalid / out-of-range windows raise ValueError.
+    with pytest.raises(ValueError):
+        run_walk_forward_backtest(
+            v_shape_df, "TEST", step_days=10, warmup_bars=warmup, start_date="2099-01-01"
+        )
+    with pytest.raises(ValueError):
+        run_walk_forward_backtest(
+            v_shape_df, "TEST", step_days=10, warmup_bars=warmup, end_date="not-a-date"
+        )
+
+
 # ---------- API endpoint ----------
 
 
@@ -158,6 +226,41 @@ def test_backtest_api_endpoint(tmp_path: Path) -> None:
     # Unknown symbol -> 404.
     missing = client.get("/api/backtest/ZZZZ")
     assert missing.status_code == 404
+
+
+def test_backtest_api_start_date_and_invalid_range(tmp_path: Path) -> None:
+    """GET /api/backtest accepts a start_date window (200, filtered report with
+    window metadata) and rejects unparseable / out-of-range dates with 400."""
+    client = _make_client(tmp_path)
+
+    ok = client.get(
+        "/api/backtest/SPY",
+        params={"step": 10, "warmup": 120, "start_date": "2021-06-01"},
+    )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["symbol"] == "SPY"
+    assert body["start_date"] >= "2021-06-01"
+    assert body["min_start_date"] is not None
+    assert body["max_end_date"] is not None
+    for r in body["results"]:
+        assert len(r["equity_curve"]) == body["bars_evaluated"]
+        assert r["equity_curve"][0]["equity"] == 100000.0
+        assert r["equity_curve"][0]["date"] >= "2021-06-01"
+
+    # Start date beyond the last cached bar -> no bars on/after -> 400.
+    future = client.get(
+        "/api/backtest/SPY",
+        params={"step": 10, "warmup": 120, "start_date": "2099-01-01"},
+    )
+    assert future.status_code == 400
+
+    # Unparseable date -> 400 (not a 500).
+    bad = client.get(
+        "/api/backtest/SPY",
+        params={"step": 10, "warmup": 120, "start_date": "not-a-date"},
+    )
+    assert bad.status_code == 400
 
 # ---------- Incremental fast path vs legacy reference equivalence ----------
 

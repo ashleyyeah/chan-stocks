@@ -181,13 +181,17 @@ def create_mcp_server(
         step_days: int = 5,
         warmup_bars: int = 260,
         sgov_annual_yield: float = 0.04,
+        start_date: str | None = None,
+        end_date: str | None = None,
     ) -> dict:
         """Zero-lookahead walk-forward backtest of portfolio-rule variants.
 
         Loads cached daily bars and evaluates all default variants (textbook
         Strategy B baseline plus strict/zero-tolerance/high-conviction/Strategy A
-        alternatives and buy-and-hold). Returns compact per-variant summary
-        metrics without the full equity curve.
+        alternatives and buy-and-hold). Optional `start_date` / `end_date`
+        (ISO "YYYY-MM-DD") select a dynamic evaluation window; earlier bars stay
+        as warmup context. Returns compact per-variant summary metrics without
+        the full equity curve.
         """
         sym = symbol.upper()
         daily_df = store.load_bars(sym, "1Day")  # type: ignore[arg-type]
@@ -201,11 +205,15 @@ def create_mcp_server(
             step_days=step_days,
             warmup_bars=warmup_bars,
             sgov_annual_yield=sgov_annual_yield,
+            start_date=start_date,
+            end_date=end_date,
         )
         return {
             "symbol": report.symbol,
             "start_date": report.start_date,
             "end_date": report.end_date,
+            "min_start_date": report.min_start_date,
+            "max_end_date": report.max_end_date,
             "bars_evaluated": report.bars_evaluated,
             "variants": [
                 {

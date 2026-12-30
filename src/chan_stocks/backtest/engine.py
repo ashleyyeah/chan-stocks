@@ -131,6 +131,11 @@ class BacktestReport(BaseModel):
     step_days: int
     sgov_annual_yield: float
     results: list[BacktestVariantResult] = Field(default_factory=list)
+    # Earliest selectable Day 0 (first fully-warmed bar) and the latest bar
+    # date of the full input frame; None when the report was built without a
+    # window. Populated by run_walk_forward_backtest for the web date-range UI.
+    min_start_date: str | None = None
+    max_end_date: str | None = None
 
 
 def default_backtest_variants() -> list[BacktestVariant]:
@@ -1035,6 +1040,8 @@ def run_walk_forward_backtest(
     warmup_bars: int = 260,
     initial_capital: float = 100_000.0,
     sgov_annual_yield: float = 0.04,
+    start_date: str | None = None,
+    end_date: str | None = None,
     _incremental: bool = True,
 ) -> BacktestReport:
     """Walk-forward backtest of portfolio-rule variants with strict zero look-ahead.
@@ -1043,6 +1050,12 @@ def run_walk_forward_backtest(
     (always including the final bar). At each index, analysis runs on the prefix
     slice only; the decision made at `idx_prev` is applied to the forward return
     into `idx_curr`, with cash accruing the SGOV yield prorated by calendar days.
+
+    Optional `start_date` / `end_date` (ISO "YYYY-MM-DD") select a dynamic
+    evaluation window: ALL bars before `start_date` are kept inside the working
+    frame so Weekly/Daily Zhongshus, strokes, and the 200D SMA are already warm
+    on Day 0 (`start_date`), while bars after `end_date` are cut so they can
+    never be seen by indicators, the incremental tracker, or whipsaw lookahead.
 
     `_incremental=False` forces the legacy per-prefix reference path (used by
     tests to pin incremental/fast-path equivalence).
@@ -1058,10 +1071,51 @@ def run_walk_forward_backtest(
     step = max(1, int(step_days))
     variants = list(variants) if variants is not None else default_backtest_variants()
 
-    # Strict zero look-ahead: pre-compute evaluation indices from the full length.
-    eval_indices = list(range(warmup_bars, len(daily_df), step))
-    if eval_indices[-1] != len(daily_df) - 1:
-        eval_indices.append(len(daily_df) - 1)
+    # --- Dynamic start/end window (Day 0 selection), warmup-preserving ---
+    timestamps = daily_df.index
+    min_start_date = _fmt_date(timestamps[warmup_bars])
+    max_end_date = _fmt_date(timestamps[-1])
+
+    last_idx = len(daily_df) - 1
+    if end_date:
+        try:
+            end_d = pd.Timestamp(end_date).date()
+        except (ValueError, OverflowError, TypeError) as exc:
+            raise ValueError(f"Invalid end_date: {end_date}") from exc
+        matching = [
+            i for i in range(len(daily_df)) if pd.Timestamp(timestamps[i]).date() <= end_d
+        ]
+        if not matching:
+            raise ValueError(f"No bars on or before end_date {end_date}.")
+        last_idx = matching[-1]
+
+    # Slice off every bar after `end_date` FIRST: no future bar can reach the
+    # indicators, the incremental tracker, or the whipsaw lookahead.
+    work_df = daily_df.iloc[: last_idx + 1]
+    daily_df = work_df
+
+    first_idx = warmup_bars
+    if start_date:
+        try:
+            start_d = pd.Timestamp(start_date).date()
+        except (ValueError, OverflowError, TypeError) as exc:
+            raise ValueError(f"Invalid start_date: {start_date}") from exc
+        work_index = work_df.index
+        matching = [
+            i for i in range(len(work_df)) if pd.Timestamp(work_index[i]).date() >= start_d
+        ]
+        if not matching:
+            raise ValueError(f"No bars on or after start_date {start_date}.")
+        # Warmup-preserving: earlier bars stay in the frame as warmup context.
+        first_idx = max(warmup_bars, matching[0])
+
+    if first_idx >= len(work_df) - 1:
+        raise ValueError("Selected date range is too short for walk-forward evaluation.")
+
+    # Strict zero look-ahead: evaluation indices span the selected window only.
+    eval_indices = list(range(first_idx, len(work_df), step))
+    if eval_indices[-1] != len(work_df) - 1:
+        eval_indices.append(len(work_df) - 1)
 
     closes = daily_df["close"].to_numpy(dtype=float)
     timestamps = daily_df.index
@@ -1223,4 +1277,6 @@ def run_walk_forward_backtest(
         step_days=step,
         sgov_annual_yield=sgov_annual_yield,
         results=results,
+        min_start_date=min_start_date,
+        max_end_date=max_end_date,
     )

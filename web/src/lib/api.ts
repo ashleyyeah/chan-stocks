@@ -556,16 +556,30 @@ export interface BacktestReport {
   step_days: number;
   sgov_annual_yield: number;
   results: BacktestVariantResult[];
+  /** Earliest selectable Day 0 (first fully-warmed bar); null when unknown. */
+  min_start_date?: string | null;
+  /** Latest bar date available for the end-of-window picker. */
+  max_end_date?: string | null;
 }
 
 export function fetchBacktest(
   symbol: string,
-  opts: { step?: number; warmup?: number; sgovYield?: number } = {},
+  opts: {
+    step?: number;
+    warmup?: number;
+    sgovYield?: number;
+    /** Optional dynamic window start (Day 0), ISO "YYYY-MM-DD". */
+    startDate?: string | null;
+    /** Optional dynamic window end, ISO "YYYY-MM-DD" (empty = latest bar). */
+    endDate?: string | null;
+  } = {},
 ): Promise<BacktestReport> {
   const params = new URLSearchParams();
   if (opts.step != null) params.set("step", String(opts.step));
   if (opts.warmup != null) params.set("warmup", String(opts.warmup));
   if (opts.sgovYield != null) params.set("sgov_yield", String(opts.sgovYield));
+  if (opts.startDate) params.set("start_date", opts.startDate);
+  if (opts.endDate) params.set("end_date", opts.endDate);
   const qs = params.toString() ? `?${params}` : "";
   return request<BacktestReport>(`/api/backtest/${encodeURIComponent(symbol.toUpperCase())}${qs}`);
 }

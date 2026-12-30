@@ -82,6 +82,32 @@ const SGOV_OPTIONS: { key: number; label: string }[] = [
   { key: 0.05, label: "5%" },
 ];
 
+// Quick date-range presets for the dynamic backtest window (Day 0 selection).
+const WINDOW_PRESETS: { key: string; label: string; years: number | null }[] = [
+  { key: "1Y", label: "1Y", years: 1 },
+  { key: "3Y", label: "3Y", years: 3 },
+  { key: "5Y", label: "5Y", years: 5 },
+  { key: "10Y", label: "10Y", years: 10 },
+  { key: "Max", label: "Max", years: null },
+];
+
+function toIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/** ISO start date `years` before the reference (report.max_end_date, else today);
+ *  `null` years means "Max" → no start bound (""). */
+function presetStartDate(years: number | null, refDate?: string | null): string {
+  if (years == null) return "";
+  const ref = refDate ? new Date(`${refDate}T00:00:00`) : new Date();
+  const d = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+  d.setFullYear(d.getFullYear() - years);
+  return toIsoDate(d);
+}
+
 export default function BacktestPage() {
   // ---------- watchlist ----------
   const [chartLists, setChartLists] = useState<ChartList[]>([]);
@@ -92,6 +118,13 @@ export default function BacktestPage() {
   const [stepDays, setStepDays] = useState<number>(5);
   const [sgovYield, setSgovYield] = useState<number>(0.04);
 
+  // ---------- dynamic window (Day 0) ----------
+  // Default "5Y" preset so the first SPY run starts ~5 years ago, not at the
+  // oldest cached bar. "custom" when From/To are edited manually.
+  const [windowPreset, setWindowPreset] = useState<string>("5Y");
+  const [startDate, setStartDate] = useState<string>(() => presetStartDate(5));
+  const [endDate, setEndDate] = useState<string>("");
+
   // ---------- report state ----------
   const [report, setReport] = useState<BacktestReport | null>(null);
   const [running, setRunning] = useState(false);
@@ -100,10 +133,18 @@ export default function BacktestPage() {
   // Track the latest run so stale responses are discarded.
   const runGenRef = useRef(0);
   // Remember which params the displayed report was produced with (for Retry).
-  const lastParamsRef = useRef<{ symbol: string; step: number; sgovYield: number }>({
+  const lastParamsRef = useRef<{
+    symbol: string;
+    step: number;
+    sgovYield: number;
+    startDate: string;
+    endDate: string;
+  }>({
     symbol: "SPY",
     step: 5,
     sgovYield: 0.04,
+    startDate: presetStartDate(5),
+    endDate: "",
   });
 
   // ---------- legend visibility ----------
@@ -137,18 +178,32 @@ export default function BacktestPage() {
   }, []);
 
   const runBacktest = useCallback(
-    async (symbol: string, step: number, yieldPct: number) => {
+    async (
+      symbol: string,
+      step: number,
+      yieldPct: number,
+      start?: string,
+      end?: string,
+    ) => {
       const trimmed = symbol.trim().toUpperCase();
       if (!trimmed) return;
       runGenRef.current += 1;
       const gen = runGenRef.current;
-      lastParamsRef.current = { symbol: trimmed, step, sgovYield: yieldPct };
+      lastParamsRef.current = {
+        symbol: trimmed,
+        step,
+        sgovYield: yieldPct,
+        startDate: start ?? "",
+        endDate: end ?? "",
+      };
       setRunning(true);
       setError(null);
       try {
         const res = await fetchBacktest(trimmed, {
           step,
           sgovYield: yieldPct,
+          startDate: start ?? "",
+          endDate: end ?? "",
         });
         if (gen !== runGenRef.current) return; // stale; discard
         setReport(res);
@@ -164,12 +219,13 @@ export default function BacktestPage() {
     [],
   );
 
-  // Initial mount: auto-run SPY with the default parameters.
+  // Initial mount: auto-run SPY with the default parameters (5Y window).
   const bootedRef = useRef(false);
   useEffect(() => {
     if (bootedRef.current) return;
     bootedRef.current = true;
-    void runBacktest("SPY", 5, 0.04);
+    void runBacktest("SPY", 5, 0.04, presetStartDate(5), "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runBacktest]);
 
   // ---------- watchlist symbols (active list) ----------
@@ -377,7 +433,7 @@ export default function BacktestPage() {
                 onClick={() => {
                   setActiveSymbol(sym);
                   setCustomTicker("");
-                  void runBacktest(sym, stepDays, sgovYield);
+                  void runBacktest(sym, stepDays, sgovYield, startDate, endDate);
                 }}
               >
                 {sym}
@@ -395,7 +451,7 @@ export default function BacktestPage() {
             onChange={(e) => setCustomTicker(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
-                void runBacktest(customTicker, stepDays, sgovYield);
+                void runBacktest(customTicker, stepDays, sgovYield, startDate, endDate);
               }
             }}
           />
@@ -444,11 +500,107 @@ export default function BacktestPage() {
                 customTicker.trim() ? customTicker : activeSymbol,
                 stepDays,
                 sgovYield,
+                startDate,
+                endDate,
               )
             }
           >
             {running ? "Running…" : "Run Backtest"}
           </button>
+        </div>
+
+        {/* ---------- Date Range / Day 0 window controls ---------- */}
+        <div
+          className="row"
+          style={{
+            borderTop: "1px solid var(--line-soft)",
+            paddingTop: 10,
+            marginTop: 10,
+            gap: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          <label className="muted" style={{ fontSize: 12 }}>
+            Window
+          </label>
+          <div className="seg-control">
+            {WINDOW_PRESETS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={windowPreset === opt.key ? "seg-btn active" : "seg-btn"}
+                onClick={() => {
+                  const start = presetStartDate(opt.years, report?.max_end_date);
+                  setWindowPreset(opt.key);
+                  setStartDate(start);
+                  setEndDate("");
+                  void runBacktest(
+                    customTicker.trim() ? customTicker : activeSymbol,
+                    stepDays,
+                    sgovYield,
+                    start,
+                    "",
+                  );
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="muted" style={{ fontSize: 12 }}>
+            From
+          </label>
+          <input
+            type="date"
+            className="input mono"
+            aria-label="Window start date (Day 0)"
+            value={startDate}
+            min={report?.min_start_date ?? undefined}
+            max={endDate || report?.max_end_date || undefined}
+            onChange={(e) => {
+              setStartDate(e.target.value);
+              setWindowPreset("custom");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                void runBacktest(
+                  customTicker.trim() ? customTicker : activeSymbol,
+                  stepDays,
+                  sgovYield,
+                  startDate,
+                  endDate,
+                );
+              }
+            }}
+          />
+
+          <label className="muted" style={{ fontSize: 12 }}>
+            To
+          </label>
+          <input
+            type="date"
+            className="input mono"
+            aria-label="Window end date (empty = latest bar)"
+            value={endDate}
+            min={startDate || report?.min_start_date || undefined}
+            max={report?.max_end_date ?? undefined}
+            onChange={(e) => {
+              setEndDate(e.target.value);
+              setWindowPreset("custom");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                void runBacktest(
+                  customTicker.trim() ? customTicker : activeSymbol,
+                  stepDays,
+                  sgovYield,
+                  startDate,
+                  endDate,
+                );
+              }
+            }}
+          />
         </div>
       </div>
 
@@ -515,6 +667,8 @@ export default function BacktestPage() {
                   lastParamsRef.current.symbol,
                   lastParamsRef.current.step,
                   lastParamsRef.current.sgovYield,
+                  lastParamsRef.current.startDate,
+                  lastParamsRef.current.endDate,
                 )
               }
             >
