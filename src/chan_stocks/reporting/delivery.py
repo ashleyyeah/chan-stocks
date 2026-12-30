@@ -56,18 +56,18 @@ def _render_ticker_html(t: TickerAnalysis, report_dir: Path) -> str:
     charts_html = ""
     if daily_src or weekly_src:
         imgs: list[str] = []
-        if daily_src:
-            imgs.append(
-                f'<figure class="chart-frame">'
-                f'<figcaption>{esc(t.symbol)} — Daily Chart</figcaption>'
-                f'<img src="{esc(daily_src)}" alt="{esc(t.symbol)} daily chart">'
-                f"</figure>"
-            )
         if weekly_src:
             imgs.append(
                 f'<figure class="chart-frame">'
                 f'<figcaption>{esc(t.symbol)} — Weekly Chart</figcaption>'
                 f'<img src="{esc(weekly_src)}" alt="{esc(t.symbol)} weekly chart">'
+                f"</figure>"
+            )
+        if daily_src:
+            imgs.append(
+                f'<figure class="chart-frame">'
+                f'<figcaption>{esc(t.symbol)} — Daily Chart</figcaption>'
+                f'<img src="{esc(daily_src)}" alt="{esc(t.symbol)} daily chart">'
                 f"</figure>"
             )
         charts_html = f'<div class="charts-stack">{"".join(imgs)}</div>'

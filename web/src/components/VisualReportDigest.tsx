@@ -86,20 +86,20 @@ function AnnotatedChartViewer({ ticker }: { ticker: TickerAnalysis }) {
   const weeklyUrl = reportChartUrl(ticker.weekly_chart_path);
 
   const options: ChartOption[] = [];
-  if (dailyUrl) {
-    options.push({
-      key: "daily",
-      label: "Daily Annotated",
-      url: dailyUrl,
-      alt: `${ticker.symbol} Daily annotated Chan Theory chart`,
-    });
-  }
   if (weeklyUrl) {
     options.push({
       key: "weekly",
       label: "Weekly Annotated",
       url: weeklyUrl,
       alt: `${ticker.symbol} Weekly annotated Chan Theory chart`,
+    });
+  }
+  if (dailyUrl) {
+    options.push({
+      key: "daily",
+      label: "Daily Annotated",
+      url: dailyUrl,
+      alt: `${ticker.symbol} Daily annotated Chan Theory chart`,
     });
   }
 
@@ -114,10 +114,10 @@ function AnnotatedChartViewer({ ticker }: { ticker: TickerAnalysis }) {
     );
   }
 
-  // Default: Daily when it exists, otherwise the only/first available frame.
+  // Default: Weekly first (matching Chan Theory top-down 1W -> 1D hierarchy).
   const active =
     options.find((o) => o.key === selectedKey) ??
-    options.find((o) => o.key === "daily") ??
+    options.find((o) => o.key === "weekly") ??
     options[0];
 
   return (
