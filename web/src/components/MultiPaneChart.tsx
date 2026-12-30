@@ -212,7 +212,8 @@ const CHAN_TOGGLE_LABELS: Record<keyof ChanOverlayOptions, string> = {
 // toggle, and the Legend button in the header strip.
 function togglePillStyle(active: boolean): CSSProperties {
   return {
-    border: "1px solid",
+    borderWidth: 1,
+    borderStyle: "solid",
     borderColor: active ? "#2563eb" : "#cbd5e1",
     background: active ? "rgba(37, 99, 235, 0.1)" : "#f8fafc",
     color: active ? "#1d4ed8" : "#64748b",

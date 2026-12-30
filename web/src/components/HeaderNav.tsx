@@ -12,7 +12,9 @@ import { usePathname } from "next/navigation";
 
 const baseLinkStyle: CSSProperties = {
   borderRadius: 999,
-  border: "1px solid transparent",
+  borderWidth: 1,
+  borderStyle: "solid",
+  borderColor: "transparent",
   padding: "5px 14px",
   fontSize: 13,
   fontWeight: 600,
