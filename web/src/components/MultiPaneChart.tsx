@@ -190,6 +190,8 @@ interface ChartRefs {
   macd: ISeriesApi<"Line">;
   macdSignal: ISeriesApi<"Line">;
   rsi: ISeriesApi<"Line">;
+  rsiUpperLine: IPriceLine;
+  rsiLowerLine: IPriceLine;
   cci: ISeriesApi<"Line">;
   stochK: ISeriesApi<"Line">;
   stochD: ISeriesApi<"Line">;
@@ -481,6 +483,40 @@ const CHAN_LEGEND_OVERLAYS: {
   },
 ];
 
+// ---------- oscillator shading conventions & RSI bands ----------
+
+/**
+ * Persisted oscillator preferences: `mean_reversion` (StockCharts default —
+ * red overbought / green oversold) vs `momentum` (green strong momentum /
+ * red weak momentum), plus the RSI threshold band (`70/30` classic vs
+ * `80/20` stricter). Stored under "chan-osc-fill" / "chan-rsi-band" and
+ * read post-mount so SSR hydration never mismatches.
+ */
+type FillConvention = "mean_reversion" | "momentum";
+type RsiBand = "70_30" | "80_20";
+
+const OSC_FILL_STORAGE_KEY = "chan-osc-fill";
+const RSI_BAND_STORAGE_KEY = "chan-rsi-band";
+
+const FILL_CONVENTION_COLORS: Record<
+  FillConvention,
+  { upper: string; lower: string }
+> = {
+  mean_reversion: {
+    upper: "rgba(220, 38, 38, 0.22)", // red overbought
+    lower: "rgba(22, 163, 74, 0.22)", // green oversold
+  },
+  momentum: {
+    upper: "rgba(22, 163, 74, 0.22)", // green strong momentum
+    lower: "rgba(220, 38, 38, 0.22)", // red weak momentum
+  },
+};
+
+const RSI_BAND_VALUES: Record<RsiBand, { upper: number; lower: number }> = {
+  "70_30": { upper: 70, lower: 30 },
+  "80_20": { upper: 80, lower: 20 },
+};
+
 export default function MultiPaneChart({
   symbol,
   timeframe,
@@ -697,14 +733,14 @@ export default function MultiPaneChart({
       { color: pal.oscillator, lineWidth: 1, ...MA_LINE_OPTS },
       3,
     );
-    rsi.createPriceLine({
+    const rsiUpperLine = rsi.createPriceLine({
       price: 70,
       color: "#94a3b8",
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       title: "70",
     });
-    rsi.createPriceLine({
+    const rsiLowerLine = rsi.createPriceLine({
       price: 30,
       color: "#94a3b8",
       lineWidth: 1,
@@ -846,6 +882,8 @@ export default function MultiPaneChart({
       macd,
       macdSignal,
       rsi,
+      rsiUpperLine,
+      rsiLowerLine,
       cci,
       stochK,
       stochD,
@@ -929,12 +967,27 @@ export default function MultiPaneChart({
     refs.stochRsi.applyOptions({ color: pal.oscillator });
   }, [isDark]);
 
-  // ---------- height updates ----------
+  // ---------- mobile-responsive effective height ----------
+  // On narrow viewports (<700px) cap the chart at 760px so the whole stack
+  // stays usable on phones; otherwise honor the requested height.
+  const [effectiveHeight, setEffectiveHeight] = useState(height);
+
   useEffect(() => {
-    refsRef.current?.chart.applyOptions({ height });
+    const compute = () => {
+      const next = window.innerWidth < 700 ? Math.min(height, 760) : height;
+      setEffectiveHeight((prev) => (prev === next ? prev : next));
+    };
+    compute();
+    window.addEventListener("resize", compute);
+    return () => window.removeEventListener("resize", compute);
+  }, [height]);
+
+  // Apply the effective height to the chart and recompute pane overlay tops.
+  useEffect(() => {
+    refsRef.current?.chart.applyOptions({ height: effectiveHeight });
     const rafId = requestAnimationFrame(() => syncPaneTops());
     return () => cancelAnimationFrame(rafId);
-  }, [height, syncPaneTops]);
+  }, [effectiveHeight, syncPaneTops]);
 
   // ---------- candle + volume profile data ----------
   useEffect(() => {
@@ -1037,6 +1090,83 @@ export default function MultiPaneChart({
   useEffect(() => {
     refsRef.current?.chanOverlay.setOptions(chanToggles);
   }, [chanToggles]);
+
+  // ---------- oscillator shading & RSI band preferences ----------
+  const [showOscSettings, setShowOscSettings] = useState(false);
+  const [fillConvention, setFillConvention] =
+    useState<FillConvention>("mean_reversion");
+  const [rsiBand, setRsiBand] = useState<RsiBand>("70_30");
+
+  // Hydrate the persisted preferences after mount so SSR/hydration never
+  // mismatches: defaults render first, then localStorage corrects them.
+  useEffect(() => {
+    try {
+      const storedFill = window.localStorage.getItem(OSC_FILL_STORAGE_KEY);
+      if (storedFill === "mean_reversion" || storedFill === "momentum") {
+        setFillConvention(storedFill);
+      }
+      const storedBand = window.localStorage.getItem(RSI_BAND_STORAGE_KEY);
+      if (storedBand === "70_30" || storedBand === "80_20") {
+        setRsiBand(storedBand);
+      }
+    } catch {
+      // localStorage unavailable (private mode): keep the defaults.
+    }
+  }, []);
+
+  // Toggle handlers persist immediately (client-side only, post-mount).
+  const applyFillConvention = useCallback((next: FillConvention) => {
+    setFillConvention(next);
+    try {
+      window.localStorage.setItem(OSC_FILL_STORAGE_KEY, next);
+    } catch {
+      // ignore quota / private-mode errors
+    }
+  }, []);
+
+  const applyRsiBand = useCallback((next: RsiBand) => {
+    setRsiBand(next);
+    try {
+      window.localStorage.setItem(RSI_BAND_STORAGE_KEY, next);
+    } catch {
+      // ignore quota / private-mode errors
+    }
+  }, []);
+
+  // Push the active convention/band into the threshold fills and the RSI
+  // reference price lines whenever either preference changes.
+  useEffect(() => {
+    const refs = refsRef.current;
+    if (!refs) return;
+    const colors = FILL_CONVENTION_COLORS[fillConvention];
+    const band = RSI_BAND_VALUES[rsiBand];
+    refs.rsiFill.setOptions({
+      upper: band.upper,
+      lower: band.lower,
+      upperColor: colors.upper,
+      lowerColor: colors.lower,
+    });
+    refs.cciFill.setOptions({
+      upperColor: colors.upper,
+      lowerColor: colors.lower,
+    });
+    refs.stochFill.setOptions({
+      upperColor: colors.upper,
+      lowerColor: colors.lower,
+    });
+    refs.stochRsiFill.setOptions({
+      upperColor: colors.upper,
+      lowerColor: colors.lower,
+    });
+    refs.rsiUpperLine.applyOptions({
+      price: band.upper,
+      title: String(band.upper),
+    });
+    refs.rsiLowerLine.applyOptions({
+      price: band.lower,
+      title: String(band.lower),
+    });
+  }, [fillConvention, rsiBand]);
 
   // ---------- indicator line data ----------
   useEffect(() => {
@@ -1350,6 +1480,14 @@ export default function MultiPaneChart({
             >
               Legend
             </button>
+            <button
+              type="button"
+              aria-pressed={showOscSettings}
+              onClick={() => setShowOscSettings((v) => !v)}
+              style={toggleStyle(showOscSettings)}
+            >
+              Oscillators
+            </button>
           </div>
         </div>
 
@@ -1381,12 +1519,99 @@ export default function MultiPaneChart({
           <span style={{ color: ind.sma200 }}>SMA200 {legend.sma200}</span>
         </div>
       </div>
+      {/* Oscillator shading / RSI band settings strip (compact Apple-style) */}
+      {showOscSettings && (
+        <div
+          style={{
+            background: "var(--bg-sub)",
+            borderWidth: 1,
+            borderStyle: "solid",
+            borderColor: "var(--line)",
+            borderRadius: 10,
+            padding: "8px 12px",
+            marginBottom: 8,
+            display: "flex",
+            alignItems: "center",
+            gap: "8px 20px",
+            flexWrap: "wrap",
+          }}
+        >
+          <div
+            className="row"
+            style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}
+          >
+            <span
+              style={{
+                fontSize: 11.5,
+                fontWeight: 500,
+                color: "var(--fg-2)",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Shading:
+            </span>
+            <div className="seg-control">
+              <button
+                type="button"
+                className={
+                  fillConvention === "mean_reversion"
+                    ? "seg-btn active"
+                    : "seg-btn"
+                }
+                onClick={() => applyFillConvention("mean_reversion")}
+              >
+                Overbought/Oversold
+              </button>
+              <button
+                type="button"
+                className={
+                  fillConvention === "momentum" ? "seg-btn active" : "seg-btn"
+                }
+                onClick={() => applyFillConvention("momentum")}
+              >
+                Momentum
+              </button>
+            </div>
+          </div>
+          <div
+            className="row"
+            style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}
+          >
+            <span
+              style={{
+                fontSize: 11.5,
+                fontWeight: 500,
+                color: "var(--fg-2)",
+                whiteSpace: "nowrap",
+              }}
+            >
+              RSI Bands:
+            </span>
+            <div className="seg-control">
+              <button
+                type="button"
+                className={rsiBand === "70_30" ? "seg-btn active" : "seg-btn"}
+                onClick={() => applyRsiBand("70_30")}
+              >
+                70 / 30
+              </button>
+              <button
+                type="button"
+                className={rsiBand === "80_20" ? "seg-btn active" : "seg-btn"}
+                onClick={() => applyRsiBand("80_20")}
+              >
+                80 / 20
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div style={{ position: "relative" }}>
         <div
           ref={containerRef}
           style={{
             width: "100%",
-            height,
+            height: effectiveHeight,
             border: "1px solid var(--line)",
             borderRadius: 10,
             overflow: "hidden",

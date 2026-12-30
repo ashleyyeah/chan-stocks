@@ -15,12 +15,12 @@ Tracked improvement ideas for `chan-theory-lab` (beyond completed Phase 1 + Phas
 ## 2. Interactive Web UI & Charting
 - [x] **Crosshair Hover Values in Sub-Pane Overlays:** *(shipped)*
   - Update Pane 0 and Panes 1–6 top-left overlay values dynamically as the crosshair moves across historical bars (falling back to latest values when not hovering).
-- [ ] **Configurable Oscillator Shading & Colors:**
+- [x] **Configurable Oscillator Shading & Colors:** *(shipped)*
   - Allow toggling between overbought/oversold convention (red top / green bottom) and momentum convention (green top / red bottom), plus customizable RSI (`70/30` vs `80/20`) thresholds.
-- [ ] **Morning Report UI Enhancements:**
+- [x] **Morning Report UI Enhancements:** *(shipped)*
   - Add a `Template / LLM` selector on the **Generate Morning Report** button in `AnalysisSidebar.tsx`.
   - Support saving/viewing past Morning Reports directly in the web UI.
-- [ ] **Mobile Polish:**
+- [x] **Mobile Polish:** *(shipped)*
   - Responsive touch-friendly chart height and compact toolbar layout for mobile browsers over Tailscale.
 
 ## 3. Market Data & Backtesting

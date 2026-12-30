@@ -118,6 +118,20 @@ export class ThresholdFillPrimitive implements ISeriesPrimitive<Time> {
     this._attachedParam?.requestUpdate();
   }
 
+  /**
+   * Update thresholds and/or fill colors in place. Omitted keys keep their
+   * current values; any change requests a repaint of the attached pane.
+   */
+  setOptions(partial: Partial<ThresholdFillOptions>): void {
+    if (partial.upper !== undefined) this._options.upper = partial.upper;
+    if (partial.lower !== undefined) this._options.lower = partial.lower;
+    if (partial.upperColor !== undefined)
+      this._options.upperColor = partial.upperColor;
+    if (partial.lowerColor !== undefined)
+      this._options.lowerColor = partial.lowerColor;
+    this._attachedParam?.requestUpdate();
+  }
+
   // ---------- ISeriesPrimitive lifecycle ----------
 
   attached(param: SeriesAttachedParameter<Time>): void {
