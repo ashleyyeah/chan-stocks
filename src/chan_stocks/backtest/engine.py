@@ -75,13 +75,21 @@ _RECLAIM_WEIGHT = 0.50
 _RECLAIM_MAX_PREV_WEIGHT = 0.15
 _RECLAIM_SIGNALS = {"buy_2", "buy_3", "zhongshu_expansion"}
 
+# Daily signals that deploy the DCA stockpile even inside a Weekly Downtrend.
+_STOCKPILE_DEPLOY_SIGNALS = {"buy_1", "buy_2", "buy_3", "zhongshu_expansion"}
+
+# Paycheck contribution cadence for DCA mode.
+ContributionFreq = Literal["none", "weekly", "biweekly", "monthly"]
+
 
 class BacktestVariant(BaseModel):
     """One portfolio-rule configuration evaluated by the walk-forward backtest."""
 
     name: str
     description: str = ""
-    strategy_mode: Literal["strategy_a", "strategy_b", "buy_and_hold"] = "strategy_b"
+    strategy_mode: Literal[
+        "strategy_a", "strategy_b", "buy_and_hold", "dca_stockpile"
+    ] = "strategy_b"
     strict_weekly_sell3_filter: bool = True
     overlap_tolerance_pct: float = Field(default=0.01, ge=0.0, le=0.05)
     allow_zhongshu_reclaim_buy2: bool = False
@@ -102,6 +110,8 @@ class EquityPoint(BaseModel):
     # Target equity weight decided at this evaluation index (applied forward).
     equity_weight: float
     macro_regime: str
+    # Cumulative capital contributed up to this date (initial deposit + paychecks).
+    contributed: float = 0.0
 
 
 class BacktestVariantResult(BaseModel):
@@ -118,6 +128,12 @@ class BacktestVariantResult(BaseModel):
     defensive_switches: int
     whipsaw_exits: int
     trades_count: int
+    # Capital accounting for paycheck DCA mode (zero in pure lump-sum runs).
+    total_contributed: float = 0.0
+    ending_value: float = 0.0
+    net_profit: float = 0.0
+    # Money-weighted annualized return (XIRR) over the evaluated window.
+    xirr_pct: float = 0.0
     equity_curve: list[EquityPoint] = Field(default_factory=list)
 
 
@@ -136,10 +152,14 @@ class BacktestReport(BaseModel):
     # window. Populated by run_walk_forward_backtest for the web date-range UI.
     min_start_date: str | None = None
     max_end_date: str | None = None
+    # Paycheck DCA settings this report was produced with.
+    initial_capital: float = 100_000.0
+    contribution_amount: float = 0.0
+    contribution_freq: ContributionFreq = "none"
 
 
 def default_backtest_variants() -> list[BacktestVariant]:
-    """The 7 textbook + alternative variants evaluated by default."""
+    """The 8 textbook + alternative variants evaluated by default."""
     return [
         BacktestVariant(
             name="buy_and_hold",
@@ -192,6 +212,13 @@ def default_backtest_variants() -> list[BacktestVariant]:
             strict_weekly_sell3_filter=True,
             overlap_tolerance_pct=0.01,
         ),
+        BacktestVariant(
+            name="dca_stockpile_chan",
+            description="Never sells shares; pauses new paychecks into SGOV in Weekly Downtrend & deploys stockpile on recovery/Buy signal",
+            strategy_mode="dca_stockpile",
+            strict_weekly_sell3_filter=True,
+            overlap_tolerance_pct=0.01,
+        ),
     ]
 
 
@@ -204,6 +231,79 @@ def _opt_float(val: object) -> float | None:
     if val is None or pd.isna(val):
         return None
     return round(float(val), 4)
+
+
+def _compute_xirr(cashflows: list[tuple[pd.Timestamp, float]]) -> float:
+    """Money-weighted annualized return (XIRR) in percent via robust bisection.
+
+    `cashflows` are `(date, amount)` pairs where deposits are negative and the
+    final portfolio value on the end date is positive. Solves
+    `NPV(r) = sum(amount / (1 + r) ** ((date - t0).days / 365.25)) = 0` over
+    `r in (-0.99, 10.0)` with 60 bisection iterations and returns `r * 100`.
+    For a single lump sum this matches the CAGR exactly; for DCA streams it is
+    the textbook money-weighted return. Returns 0.0 for degenerate inputs
+    (fewer than two cashflows, non-positive span, or no deposits).
+    """
+    if len(cashflows) < 2:
+        return 0.0
+    t0 = cashflows[0][0]
+    span_days = (cashflows[-1][0] - t0).days
+    if span_days <= 0:
+        return 0.0
+    deposits = sum(-amount for _, amount in cashflows if amount < 0)
+    if deposits <= 0:
+        return 0.0
+
+    def _npv(rate: float) -> float:
+        total = 0.0
+        for ts, amount in cashflows:
+            years = (ts - t0).days / 365.25
+            total += amount / (1.0 + rate) ** years
+        return total
+
+    lo, hi = -0.99, 10.0
+    f_lo = _npv(lo)
+    f_hi = _npv(hi)
+    if f_lo == 0.0:
+        return lo * 100.0
+    if f_hi == 0.0:
+        return hi * 100.0
+    if (f_lo > 0) == (f_hi > 0):
+        # No sign change inside the bracket: degenerate stream.
+        return 0.0
+    for _ in range(60):
+        mid = (lo + hi) / 2.0
+        f_mid = _npv(mid)
+        if f_mid == 0.0:
+            return mid * 100.0
+        if (f_mid > 0) == (f_lo > 0):
+            lo, f_lo = mid, f_mid
+        else:
+            hi = mid
+    return ((lo + hi) / 2.0) * 100.0
+
+
+def _count_contributions_in_step(
+    prev_ts: pd.Timestamp,
+    curr_ts: pd.Timestamp,
+    start_ts: pd.Timestamp,
+    freq: ContributionFreq,
+) -> int:
+    """Number of scheduled paychecks arriving in the open interval `(prev_ts, curr_ts]`.
+
+    `"weekly"` (7d) / `"biweekly"` (14d) count integer multiples `k >= 1` with
+    `prev_ts < start_ts + k * period <= curr_ts`; `"monthly"` counts the calendar
+    month boundaries crossed between `prev_ts` and `curr_ts`. `"none"` never
+    contributes.
+    """
+    if freq == "none":
+        return 0
+    if freq == "monthly":
+        return (curr_ts.year * 12 + curr_ts.month) - (prev_ts.year * 12 + prev_ts.month)
+    period_seconds = 7 * 86_400 if freq == "weekly" else 14 * 86_400
+    k_curr = int((curr_ts - start_ts).total_seconds() // period_seconds)
+    k_prev = int((prev_ts - start_ts).total_seconds() // period_seconds)
+    return max(0, k_curr - k_prev)
 
 
 SnapshotBundle = tuple[
@@ -976,15 +1076,20 @@ def _decide_variant_weight(
     asset_class: AssetClass,
     prev_weight: float,
     bundle: SnapshotBundle,
-) -> tuple[float, str]:
-    """Target equity weight + macro regime for one evaluation point.
+) -> tuple[float, str, str | None]:
+    """Target equity weight + macro regime + latest daily signal for one point.
 
-    Uses only the (already zero-lookahead) cached analysis bundle.
+    Uses only the (already zero-lookahead) cached analysis bundle. `dca_stockpile`
+    variants borrow the Strategy B rule engine purely for weekly-regime and daily
+    signal classification (the returned target weight is unused: stockpile
+    accounting never sells shares).
     """
     weekly_chan, daily_chan, weekly_snap, daily_snap, nesting, pivots = bundle
 
     config = PortfolioConfig(
-        strategy_mode=variant.strategy_mode,  # type: ignore[arg-type]
+        strategy_mode=(
+            "strategy_b" if variant.strategy_mode == "dca_stockpile" else variant.strategy_mode
+        ),  # type: ignore[arg-type]
         strict_weekly_sell3_filter=variant.strict_weekly_sell3_filter,
     )
     directive = evaluate_portfolio_rules(
@@ -1028,7 +1133,10 @@ def _decide_variant_weight(
     ):
         weight = _RECLAIM_WEIGHT
 
-    return weight, regime
+    latest_daily_signal = (
+        daily_chan.latest_signal.signal_type if daily_chan.latest_signal is not None else None
+    )
+    return weight, regime, latest_daily_signal
 
 
 def run_walk_forward_backtest(
@@ -1040,6 +1148,8 @@ def run_walk_forward_backtest(
     warmup_bars: int = 260,
     initial_capital: float = 100_000.0,
     sgov_annual_yield: float = 0.04,
+    contribution_amount: float = 0.0,
+    contribution_freq: ContributionFreq = "none",
     start_date: str | None = None,
     end_date: str | None = None,
     _incremental: bool = True,
@@ -1050,6 +1160,12 @@ def run_walk_forward_backtest(
     (always including the final bar). At each index, analysis runs on the prefix
     slice only; the decision made at `idx_prev` is applied to the forward return
     into `idx_curr`, with cash accruing the SGOV yield prorated by calendar days.
+
+    Paycheck DCA mode: `contribution_amount` > 0 with `contribution_freq` in
+    {"weekly", "biweekly", "monthly"} adds scheduled paychecks to the SGOV
+    sleeve mid-window. Period returns stay time-weighted (deposits never count
+    toward performance), and each result additionally reports the money-weighted
+    `xirr_pct` alongside the time-weighted CAGR.
 
     Optional `start_date` / `end_date` (ISO "YYYY-MM-DD") select a dynamic
     evaluation window: ALL bars before `start_date` are kept inside the working
@@ -1062,6 +1178,15 @@ def run_walk_forward_backtest(
     """
     if daily_df is None or daily_df.empty:
         raise ValueError("daily_df must be a non-empty DataFrame of daily bars.")
+    if initial_capital < 0:
+        raise ValueError(f"initial_capital must be >= 0, got {initial_capital}.")
+    if contribution_amount < 0:
+        raise ValueError(f"contribution_amount must be >= 0, got {contribution_amount}.")
+    if not (initial_capital > 0 or (contribution_amount > 0 and contribution_freq != "none")):
+        raise ValueError(
+            "Need initial_capital > 0, or contribution_amount > 0 with "
+            "contribution_freq != 'none' for paycheck DCA mode."
+        )
     if len(daily_df) <= warmup_bars + max(1, step_days):
         raise ValueError(
             f"Not enough bars for backtest: need > warmup_bars ({warmup_bars}) "
@@ -1165,25 +1290,32 @@ def run_walk_forward_backtest(
         return legacy_cache[key]
 
     results: list[BacktestVariantResult] = []
+    dca_active = float(contribution_amount) > 0 and contribution_freq != "none"
 
     for variant in variants:
+        is_stockpile = variant.strategy_mode == "dca_stockpile"
         # --- Decisions: one causal decision per evaluation index ---
-        decisions: list[tuple[int, float, str]] = []  # (idx, weight, regime)
+        decisions: list[tuple[int, float, str, str | None]] = []  # (idx, weight, regime, daily_signal)
         prev_weight = 0.0
         for idx in eval_indices:
             if variant.strategy_mode == "buy_and_hold":
-                decisions.append((idx, 1.0, "buy_and_hold"))
+                decisions.append((idx, 1.0, "buy_and_hold", None))
                 continue
             bundle = _bundle(idx, variant.overlap_tolerance_pct, variant.allow_zhongshu_reclaim_buy2)
-            weight, regime = _decide_variant_weight(
+            weight, regime, daily_signal = _decide_variant_weight(
                 variant, symbol.upper(), asset_class, prev_weight, bundle
             )
-            decisions.append((idx, weight, regime))
+            decisions.append((idx, weight, regime, daily_signal))
             prev_weight = weight
 
-        # --- Equity walk: apply decision at idx_prev to (idx_prev, idx_curr] ---
-        equity = float(initial_capital)
-        peak = equity
+        # --- Equity walk: stock/ETF + SGOV sleeves so scheduled paychecks can
+        # join mid-window without corrupting time-weighted performance. ---
+        equity_val = 0.0  # invested in stock/ETF
+        cash_val = 0.0  # parked in SGOV
+        total_contributed = 0.0
+        nav = 1.0  # deposit-free time-weighted NAV (Day 0 = 1.0)
+        peak_nav = 1.0
+        cashflows: list[tuple[pd.Timestamp, float]] = []
         curve: list[EquityPoint] = []
         period_rets: list[float] = []
         trades_count = 0
@@ -1192,31 +1324,91 @@ def run_walk_forward_backtest(
 
         prev_w = 0.0
         prev_regime: str | None = None
-        for i, (idx, weight, regime) in enumerate(decisions):
-            if i > 0:
+        for i, (idx, weight, regime, daily_signal) in enumerate(decisions):
+            if i == 0:
+                # Day 0 deposit; with zero initial capital the first paycheck is
+                # injected immediately so the portfolio never divides by zero.
+                day0_deposit = float(initial_capital) + (
+                    float(contribution_amount)
+                    if float(initial_capital) == 0
+                    and float(contribution_amount) > 0
+                    and contribution_freq != "none"
+                    else 0.0
+                )
+                total_contributed = day0_deposit
+                cashflows.append((timestamps[idx], -day0_deposit))
+                if is_stockpile:
+                    if regime == "weekly_downtrend":
+                        cash_val = day0_deposit
+                        equity_val = 0.0
+                    else:
+                        equity_val = day0_deposit
+                        cash_val = 0.0
+                else:
+                    equity_val = weight * day0_deposit
+                    cash_val = (1.0 - weight) * day0_deposit
+            else:
                 p_idx = decisions[i - 1][0]
-                p_w = decisions[i - 1][1]
-                asset_ret = float(closes[idx] / closes[p_idx] - 1.0)
+                prev_total = equity_val + cash_val
+                # Grow existing holdings BEFORE adding the new paycheck.
+                equity_val *= float(closes[idx] / closes[p_idx])
                 dt_days = max(1, (timestamps[idx] - timestamps[p_idx]).days)
                 cash_ret = (1.0 + sgov_annual_yield) ** (dt_days / 365.25) - 1.0
-                port_ret = p_w * asset_ret + (1.0 - p_w) * cash_ret
-                equity *= 1.0 + port_ret
+                cash_val *= 1.0 + cash_ret
+                total_before_deposit = equity_val + cash_val
+                # Time-weighted period return: uncorrupted by deposits.
+                port_ret = (total_before_deposit / prev_total - 1.0) if prev_total > 0 else 0.0
                 period_rets.append(port_ret)
+                nav *= 1.0 + port_ret
 
-            peak = max(peak, equity)
-            drawdown_pct = (peak - equity) / peak * 100.0 if peak > 0 else 0.0
+                # Scheduled paychecks arriving in (p_idx, idx].
+                n_paychecks = _count_contributions_in_step(
+                    timestamps[p_idx],
+                    timestamps[idx],
+                    timestamps[eval_indices[0]],
+                    contribution_freq,
+                )
+                deposit = n_paychecks * float(contribution_amount)
+                if deposit > 0:
+                    cash_val += deposit
+                    total_contributed += deposit
+                    cashflows.append((timestamps[idx], -deposit))
+
+                # Apply this variant's allocation rule on the post-deposit total.
+                total_after = equity_val + cash_val
+                if is_stockpile:
+                    # Never sell existing shares; deploy the whole cash stockpile
+                    # whenever the weekly regime recovers or a daily Buy signal fires.
+                    deployed = False
+                    if regime != "weekly_downtrend" or daily_signal in _STOCKPILE_DEPLOY_SIGNALS:
+                        if cash_val > 0:
+                            equity_val += cash_val
+                            cash_val = 0.0
+                            deployed = True
+                    if deployed or (prev_regime is not None and regime != prev_regime):
+                        trades_count += 1
+                else:
+                    equity_val = weight * total_after
+                    cash_val = (1.0 - weight) * total_after
+
+            peak_nav = max(peak_nav, nav)
+            drawdown_pct = (peak_nav - nav) / peak_nav * 100.0 if peak_nav > 0 else 0.0
+            total_val = equity_val + cash_val
             curve.append(
                 EquityPoint(
                     date=_fmt_date(timestamps[idx]),
                     close=round(float(closes[idx]), 4),
-                    equity=round(equity, 4),
+                    equity=round(total_val, 4),
                     drawdown_pct=round(drawdown_pct, 4),
-                    equity_weight=weight,
+                    equity_weight=(equity_val / total_val if total_val > 0 else 0.0)
+                    if is_stockpile
+                    else weight,
                     macro_regime=regime,
+                    contributed=round(total_contributed, 4),
                 )
             )
 
-            if abs(weight - prev_w) > 1e-6:
+            if not is_stockpile and abs(weight - prev_w) > 1e-6:
                 trades_count += 1
             if regime == "weekly_downtrend" and prev_regime != "weekly_downtrend":
                 defensive_switches += 1
@@ -1227,14 +1419,31 @@ def run_walk_forward_backtest(
             prev_regime = regime
 
         # --- Summary metrics ---
-        total_return_pct = (equity / initial_capital - 1.0) * 100.0
+        final_total = equity_val + cash_val
+        ending_value = round(final_total, 2)
+        net_profit = round(ending_value - total_contributed, 2)
 
         span_days = (timestamps[eval_indices[-1]] - timestamps[eval_indices[0]]).days
         years = span_days / 365.25
-        if years > 0 and equity > 0:
-            cagr_pct = ((equity / initial_capital) ** (1.0 / years) - 1.0) * 100.0
+        if dca_active:
+            total_return_pct = (
+                (ending_value / total_contributed - 1.0) * 100.0
+                if total_contributed > 0
+                else 0.0
+            )
+            # Time-weighted CAGR from the deposit-free NAV path; the money-weighted
+            # annualized return is reported separately as xirr_pct.
+            cagr_pct = ((nav ** (1.0 / years)) - 1.0) * 100.0 if years > 0 and nav > 0 else 0.0
         else:
-            cagr_pct = 0.0
+            total_return_pct = (final_total / initial_capital - 1.0) * 100.0
+            if years > 0 and final_total > 0:
+                cagr_pct = ((final_total / initial_capital) ** (1.0 / years) - 1.0) * 100.0
+            else:
+                cagr_pct = 0.0
+
+        # Money-weighted XIRR over the full cashflow stream (deposits negative,
+        # final portfolio value positive). Equals the lump-sum CAGR when no DCA.
+        xirr_pct = _compute_xirr([*cashflows, (timestamps[eval_indices[-1]], ending_value)])
 
         max_drawdown_pct = max((pt.drawdown_pct for pt in curve), default=0.0)
 
@@ -1250,13 +1459,13 @@ def run_walk_forward_backtest(
 
         calmar_ratio = cagr_pct / max_drawdown_pct if max_drawdown_pct > 0 else 0.0
         time_in_market_pct = (
-            float(np.mean([d[1] for d in decisions])) * 100.0 if decisions else 0.0
+            float(np.mean([pt.equity_weight for pt in curve])) * 100.0 if curve else 0.0
         )
 
         results.append(
             BacktestVariantResult(
                 variant=variant,
-                total_return_pct=round(total_return_pct, 4),
+                total_return_pct=round(total_return_pct, 2 if dca_active else 4),
                 cagr_pct=round(cagr_pct, 4),
                 max_drawdown_pct=round(max_drawdown_pct, 4),
                 sharpe_ratio=round(sharpe_ratio, 4),
@@ -1265,6 +1474,10 @@ def run_walk_forward_backtest(
                 defensive_switches=defensive_switches,
                 whipsaw_exits=whipsaw_exits,
                 trades_count=trades_count,
+                total_contributed=round(total_contributed, 2),
+                ending_value=ending_value,
+                net_profit=net_profit,
+                xirr_pct=round(xirr_pct, 2),
                 equity_curve=curve,
             )
         )
@@ -1279,4 +1492,7 @@ def run_walk_forward_backtest(
         results=results,
         min_start_date=min_start_date,
         max_end_date=max_end_date,
+        initial_capital=float(initial_capital),
+        contribution_amount=float(contribution_amount),
+        contribution_freq=contribution_freq,
     )

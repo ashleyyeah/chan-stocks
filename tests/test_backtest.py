@@ -47,6 +47,7 @@ def test_default_variants_contract() -> None:
         "strategy_b_reclaim",
         "strategy_b_high_conviction",
         "strategy_a_core_tactical",
+        "dca_stockpile_chan",
     ]
 
 
@@ -54,7 +55,7 @@ def test_backtest_returns_all_variants_and_valid_metrics(v_shape_df: pd.DataFram
     report = run_walk_forward_backtest(v_shape_df, "TEST", step_days=10, warmup_bars=120)
 
     assert report.symbol == "TEST"
-    assert len(report.results) == 7
+    assert len(report.results) == 8
     assert [r.variant.name for r in report.results] == [
         v.name for v in default_backtest_variants()
     ]
@@ -70,6 +71,11 @@ def test_backtest_returns_all_variants_and_valid_metrics(v_shape_df: pd.DataFram
         assert math.isfinite(r.cagr_pct)
         assert math.isfinite(r.total_return_pct)
         assert math.isfinite(r.sharpe_ratio)
+        assert math.isfinite(r.xirr_pct)
+        # Lump-sum runs: XIRR equals the CAGR (single deposit -> single exit).
+        assert abs(r.xirr_pct - r.cagr_pct) < 0.01
+        assert r.total_contributed == 100_000.0
+        assert r.ending_value == pytest.approx(100_000.0 + r.net_profit, abs=0.02)
         assert r.max_drawdown_pct >= 0.0
         assert 0.0 <= r.time_in_market_pct <= 100.0
         assert r.whipsaw_exits <= r.defensive_switches
@@ -188,6 +194,107 @@ def test_backtest_dynamic_start_and_end_date_preserves_warmup_and_equivalence(
         )
 
 
+# ---------- Paycheck DCA mode ----------
+
+
+def test_paycheck_dca_mode_accounting_and_xirr(v_shape_df: pd.DataFrame) -> None:
+    """DCA mode: identical paychecks across variants, deposits never corrupt the
+    time-weighted metrics, ending_value == total_contributed + net_profit,
+    finite/reasonable XIRR, monotonic cost basis, and incremental == legacy."""
+    report = run_walk_forward_backtest(
+        v_shape_df,
+        "TEST",
+        step_days=10,
+        warmup_bars=120,
+        initial_capital=10_000,
+        contribution_amount=1_000,
+        contribution_freq="biweekly",
+    )
+
+    assert report.initial_capital == 10_000.0
+    assert report.contribution_amount == 1_000.0
+    assert report.contribution_freq == "biweekly"
+
+    contributions: set[float] = set()
+    for r in report.results:
+        # Paychecks kept arriving well beyond the initial capital.
+        assert r.total_contributed > 10_000
+        assert (r.total_contributed - 10_000) % 1_000 == 0
+        contributions.add(r.total_contributed)
+        # Capital accounting identity (within cent rounding).
+        assert abs(r.ending_value - (r.total_contributed + r.net_profit)) < 0.02
+        # XIRR is finite and in a reasonable money-weighted range.
+        assert math.isfinite(r.xirr_pct)
+        assert -99.0 < r.xirr_pct < 1_000.0
+        assert math.isfinite(r.cagr_pct) and math.isfinite(r.total_return_pct)
+        # Cost basis is monotonically non-decreasing and starts at Day 0 deposit.
+        contributed = [pt.contributed for pt in r.equity_curve]
+        assert contributed[0] == 10_000.0
+        assert all(b >= a for a, b in zip(contributed, contributed[1:]))
+        assert contributed[-1] == pytest.approx(r.total_contributed, abs=0.01)
+    # Every variant receives exactly the same paychecks.
+    assert len(contributions) == 1
+
+    # The stockpile variant explicitly: never sells, deploys on recovery/Buy.
+    sp = next(r for r in report.results if r.variant.name == "dca_stockpile_chan")
+    cv = [pt.contributed for pt in sp.equity_curve]
+    assert all(b >= a for a, b in zip(cv, cv[1:]))
+
+    # Incremental fast path matches the legacy reference bit-for-bit under DCA.
+    fast = run_walk_forward_backtest(
+        v_shape_df,
+        "TEST",
+        step_days=10,
+        warmup_bars=120,
+        initial_capital=10_000,
+        contribution_amount=1_000,
+        contribution_freq="biweekly",
+        _incremental=True,
+    )
+    legacy = run_walk_forward_backtest(
+        v_shape_df,
+        "TEST",
+        step_days=10,
+        warmup_bars=120,
+        initial_capital=10_000,
+        contribution_amount=1_000,
+        contribution_freq="biweekly",
+        _incremental=False,
+    )
+    assert fast.model_dump() == legacy.model_dump()
+
+    # Zero initial capital with paychecks: first paycheck injects on Day 0.
+    zero_start = run_walk_forward_backtest(
+        v_shape_df,
+        "TEST",
+        step_days=10,
+        warmup_bars=120,
+        initial_capital=0,
+        contribution_amount=500,
+        contribution_freq="monthly",
+    )
+    assert zero_start.results[0].total_contributed > 0
+    assert zero_start.results[0].equity_curve[0].contributed == 500.0
+
+    # Invalid capital combinations raise ValueError.
+    with pytest.raises(ValueError):
+        run_walk_forward_backtest(
+            v_shape_df, "TEST", step_days=10, warmup_bars=120, initial_capital=-1
+        )
+    with pytest.raises(ValueError):
+        run_walk_forward_backtest(
+            v_shape_df,
+            "TEST",
+            step_days=10,
+            warmup_bars=120,
+            contribution_amount=-5,
+        )
+    with pytest.raises(ValueError):
+        run_walk_forward_backtest(
+            v_shape_df, "TEST", step_days=10, warmup_bars=120, initial_capital=0
+        )
+
+
 # ---------- API endpoint ----------
 
 
@@ -212,12 +319,16 @@ def test_backtest_api_endpoint(tmp_path: Path) -> None:
     body = resp.json()
     assert body["symbol"] == "SPY"
     assert body["step_days"] == 10
-    assert len(body["results"]) == 7
+    assert len(body["results"]) == 8
     names = [r["variant"]["name"] for r in body["results"]]
     assert names == [v.name for v in default_backtest_variants()]
+    assert body["contribution_freq"] == "none"
+    assert body["contribution_amount"] == 0.0
+    assert body["initial_capital"] == 100_000.0
     for r in body["results"]:
         assert len(r["equity_curve"]) == body["bars_evaluated"]
         assert r["max_drawdown_pct"] >= 0.0
+        assert math.isfinite(r["xirr_pct"])
 
     # Not enough bars -> 400.
     short = client.get("/api/backtest/SPY", params={"step": 10, "warmup": 5000})
@@ -261,6 +372,31 @@ def test_backtest_api_start_date_and_invalid_range(tmp_path: Path) -> None:
         params={"step": 10, "warmup": 120, "start_date": "not-a-date"},
     )
     assert bad.status_code == 400
+
+
+def test_backtest_api_dca_params(tmp_path: Path) -> None:
+    """GET /api/backtest accepts paycheck DCA params and reports contribution
+    accounting per variant."""
+    client = _make_client(tmp_path)
+    resp = client.get(
+        "/api/backtest/SPY",
+        params={
+            "initial_capital": 0,
+            "contribution_amount": 500,
+            "contribution_freq": "monthly",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["contribution_freq"] == "monthly"
+    assert body["contribution_amount"] == 500.0
+    assert body["initial_capital"] == 0.0
+    assert len(body["results"]) == 8
+    for r in body["results"]:
+        assert r["total_contributed"] > 0
+        assert r["ending_value"] > 0
+        assert math.isfinite(r["xirr_pct"])
+        assert abs(r["ending_value"] - (r["total_contributed"] + r["net_profit"])) < 0.02
 
 # ---------- Incremental fast path vs legacy reference equivalence ----------
 

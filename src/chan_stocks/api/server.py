@@ -325,7 +325,9 @@ def create_app(
     # Latest-bar-keyed in-memory cache for walk-forward backtests: a repeat
     # request with identical params and no newer cached bar returns instantly.
     # Bounded FIFO (dict insertion order): evict the oldest entry when full.
-    _backtest_cache: dict[tuple[str, int, int, float, str, str, str], dict] = {}
+    _backtest_cache: dict[
+        tuple[str, int, int, float, str, str, str, float, float, str], dict
+    ] = {}
     _backtest_cache_lock = threading.Lock()
     _BACKTEST_CACHE_MAX_ENTRIES = 64
 
@@ -704,11 +706,18 @@ def create_app(
         step: int = 5,
         warmup: int = 260,
         sgov_yield: float = 0.04,
+        initial_capital: float = 100_000.0,
+        contribution_amount: float = 0.0,
+        contribution_freq: Literal["none", "weekly", "biweekly", "monthly"] = "none",
         start_date: str | None = None,
         end_date: str | None = None,
         current_user: User = Depends(get_current_user),
     ) -> dict:
-        """Zero-lookahead walk-forward backtest of portfolio-rule variants."""
+        """Zero-lookahead walk-forward backtest of portfolio-rule variants.
+
+        Paycheck DCA mode: `contribution_amount` > 0 with `contribution_freq`
+        != "none" adds scheduled paychecks to the SGOV sleeve mid-window.
+        """
         sym = symbol.upper()
         daily_df = _ensure_synced(sym, "1Day")
         if daily_df.empty:
@@ -734,6 +743,9 @@ def create_app(
             daily_df.index[-1].isoformat(),
             start_date or "",
             end_date or "",
+            round(float(initial_capital), 6),
+            round(float(contribution_amount), 6),
+            contribution_freq,
         )
         with _backtest_cache_lock:
             cached = _backtest_cache.get(cache_key)
@@ -747,6 +759,9 @@ def create_app(
                 step_days=step,
                 warmup_bars=warmup,
                 sgov_annual_yield=sgov_yield,
+                initial_capital=initial_capital,
+                contribution_amount=contribution_amount,
+                contribution_freq=contribution_freq,
                 start_date=start_date,
                 end_date=end_date,
             )

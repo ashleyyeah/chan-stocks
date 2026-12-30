@@ -8,6 +8,7 @@ streamable-HTTP via the ``mcp`` package's ``MCPServer``.
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 import pandas as pd
 from mcp.server.mcpserver import MCPServer
@@ -181,6 +182,9 @@ def create_mcp_server(
         step_days: int = 5,
         warmup_bars: int = 260,
         sgov_annual_yield: float = 0.04,
+        initial_capital: float = 100_000.0,
+        contribution_amount: float = 0.0,
+        contribution_freq: Literal["none", "weekly", "biweekly", "monthly"] = "none",
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> dict:
@@ -188,10 +192,12 @@ def create_mcp_server(
 
         Loads cached daily bars and evaluates all default variants (textbook
         Strategy B baseline plus strict/zero-tolerance/high-conviction/Strategy A
-        alternatives and buy-and-hold). Optional `start_date` / `end_date`
-        (ISO "YYYY-MM-DD") select a dynamic evaluation window; earlier bars stay
-        as warmup context. Returns compact per-variant summary metrics without
-        the full equity curve.
+        alternatives, a never-sell DCA stockpile variant, and buy-and-hold).
+        Optional `start_date` / `end_date` (ISO "YYYY-MM-DD") select a dynamic
+        evaluation window; earlier bars stay as warmup context. Paycheck DCA
+        mode: `contribution_amount` > 0 with `contribution_freq` != "none"
+        adds scheduled paychecks to the SGOV sleeve mid-window. Returns compact
+        per-variant summary metrics without the full equity curve.
         """
         sym = symbol.upper()
         daily_df = store.load_bars(sym, "1Day")  # type: ignore[arg-type]
@@ -205,6 +211,9 @@ def create_mcp_server(
             step_days=step_days,
             warmup_bars=warmup_bars,
             sgov_annual_yield=sgov_annual_yield,
+            initial_capital=initial_capital,
+            contribution_amount=contribution_amount,
+            contribution_freq=contribution_freq,
             start_date=start_date,
             end_date=end_date,
         )
@@ -215,6 +224,9 @@ def create_mcp_server(
             "min_start_date": report.min_start_date,
             "max_end_date": report.max_end_date,
             "bars_evaluated": report.bars_evaluated,
+            "initial_capital": report.initial_capital,
+            "contribution_amount": report.contribution_amount,
+            "contribution_freq": report.contribution_freq,
             "variants": [
                 {
                     "variant": r.variant.name,
@@ -227,6 +239,10 @@ def create_mcp_server(
                     "defensive_switches": r.defensive_switches,
                     "whipsaw_exits": r.whipsaw_exits,
                     "trades_count": r.trades_count,
+                    "total_contributed": r.total_contributed,
+                    "ending_value": r.ending_value,
+                    "net_profit": r.net_profit,
+                    "xirr_pct": r.xirr_pct,
                 }
                 for r in report.results
             ],

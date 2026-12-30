@@ -523,7 +523,7 @@ export function deleteChartList(name: string): Promise<{ deleted: boolean }> {
 export interface BacktestVariant {
   name: string;
   description: string;
-  strategy_mode: "strategy_a" | "strategy_b" | "buy_and_hold";
+  strategy_mode: "strategy_a" | "strategy_b" | "buy_and_hold" | "dca_stockpile";
   strict_weekly_sell3_filter: boolean;
   overlap_tolerance_pct: number;
   allow_zhongshu_reclaim_buy2: boolean;
@@ -539,6 +539,8 @@ export interface EquityPoint {
   drawdown_pct: number;
   equity_weight: number;
   macro_regime: string;
+  /** Cumulative capital contributed (initial deposit + paychecks) up to this date. */
+  contributed?: number;
 }
 
 export interface BacktestVariantResult {
@@ -552,6 +554,12 @@ export interface BacktestVariantResult {
   defensive_switches: number;
   whipsaw_exits: number;
   trades_count: number;
+  /** Total capital contributed (initial deposit + paychecks); absent on legacy servers. */
+  total_contributed?: number;
+  ending_value?: number;
+  net_profit?: number;
+  /** Money-weighted annualized return (XIRR, %). */
+  xirr_pct?: number;
   equity_curve: EquityPoint[];
 }
 
@@ -567,6 +575,12 @@ export interface BacktestReport {
   min_start_date?: string | null;
   /** Latest bar date available for the end-of-window picker. */
   max_end_date?: string | null;
+  /** Initial capital used for this run ($). */
+  initial_capital?: number;
+  /** Paycheck contribution amount per period ($); 0 = lump sum. */
+  contribution_amount?: number;
+  /** Paycheck contribution frequency. */
+  contribution_freq?: "none" | "weekly" | "biweekly" | "monthly";
 }
 
 export function fetchBacktest(
@@ -575,6 +589,12 @@ export function fetchBacktest(
     step?: number;
     warmup?: number;
     sgovYield?: number;
+    /** Initial capital in dollars (server default: 100000). */
+    initialCapital?: number;
+    /** Paycheck contribution amount in dollars per period (omit/0 = lump sum). */
+    contributionAmount?: number;
+    /** Paycheck contribution frequency. */
+    contributionFreq?: "none" | "weekly" | "biweekly" | "monthly";
     /** Optional dynamic window start (Day 0), ISO "YYYY-MM-DD". */
     startDate?: string | null;
     /** Optional dynamic window end, ISO "YYYY-MM-DD" (empty = latest bar). */
@@ -585,6 +605,10 @@ export function fetchBacktest(
   if (opts.step != null) params.set("step", String(opts.step));
   if (opts.warmup != null) params.set("warmup", String(opts.warmup));
   if (opts.sgovYield != null) params.set("sgov_yield", String(opts.sgovYield));
+  if (opts.initialCapital != null) params.set("initial_capital", String(opts.initialCapital));
+  if (opts.contributionAmount != null)
+    params.set("contribution_amount", String(opts.contributionAmount));
+  if (opts.contributionFreq != null) params.set("contribution_freq", opts.contributionFreq);
   if (opts.startDate) params.set("start_date", opts.startDate);
   if (opts.endDate) params.set("end_date", opts.endDate);
   const qs = params.toString() ? `?${params}` : "";

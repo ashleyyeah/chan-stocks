@@ -154,7 +154,7 @@ def test_mcp_run_backtest_returns_all_variants(tmp_path: Path) -> None:
     assert result["symbol"] == "SPY"
     assert result["bars_evaluated"] > 0
     variant_names = [v["variant"] for v in result["variants"]]
-    assert len(variant_names) == 7
+    assert len(variant_names) == 8
     assert variant_names == [
         "buy_and_hold",
         "strategy_b_strict",
@@ -163,9 +163,38 @@ def test_mcp_run_backtest_returns_all_variants(tmp_path: Path) -> None:
         "strategy_b_reclaim",
         "strategy_b_high_conviction",
         "strategy_a_core_tactical",
+        "dca_stockpile_chan",
     ]
     for v in result["variants"]:
-        assert {"total_return_pct", "cagr_pct", "max_drawdown_pct", "sharpe_ratio"} <= set(v)
+        assert {
+            "total_return_pct",
+            "cagr_pct",
+            "max_drawdown_pct",
+            "sharpe_ratio",
+            "total_contributed",
+            "ending_value",
+            "net_profit",
+            "xirr_pct",
+        } <= set(v)
+
+    # Paycheck DCA params flow through the MCP layer.
+    dca_result = _call_tool(
+        server,
+        "run_backtest",
+        {
+            "symbol": "SPY",
+            "step_days": 10,
+            "warmup_bars": 120,
+            "initial_capital": 10_000,
+            "contribution_amount": 500,
+            "contribution_freq": "biweekly",
+        },
+    )
+    assert dca_result["contribution_freq"] == "biweekly"
+    assert dca_result["initial_capital"] == 10_000
+    for v in dca_result["variants"]:
+        assert v["total_contributed"] > 10_000
+        assert abs(v["ending_value"] - (v["total_contributed"] + v["net_profit"])) < 0.02
 
     # Unknown symbol: ValueError surfaced through the MCP layer.
     from mcp.server.mcpserver.exceptions import UnexpectedToolError
@@ -177,6 +206,38 @@ def test_mcp_run_backtest_returns_all_variants(tmp_path: Path) -> None:
         asyncio.run(_missing())
     assert isinstance(exc_info.value.__cause__, ValueError)
     assert "NOPE" in str(exc_info.value.__cause__)
+
+
+def test_cli_backtest_dca_args() -> None:
+    """The backtest subcommand exposes --initial / --dca / --freq."""
+    parser = _build_parser()
+    args = parser.parse_args(
+        [
+            "backtest",
+            "SPY",
+            "--start",
+            "2020-01-01",
+            "--initial",
+            "10000",
+            "--dca",
+            "1000",
+            "--freq",
+            "biweekly",
+        ]
+    )
+    assert args.command == "backtest"
+    assert args.initial_capital == 10_000
+    assert args.contribution_amount == 1_000
+    assert args.freq == "biweekly"
+
+    # Defaults: lump sum on $100k.
+    defaults = parser.parse_args(["backtest", "SPY"])
+    assert defaults.initial_capital == 100_000
+    assert defaults.contribution_amount == 0.0
+    assert defaults.freq == "none"
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["backtest", "SPY", "--freq", "daily"])
 
 
 def test_cli_help_includes_serve_and_mcp() -> None:

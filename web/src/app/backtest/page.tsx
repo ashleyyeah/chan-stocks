@@ -33,6 +33,7 @@ const VARIANT_COLOR_LIGHT: Record<string, string> = {
   strategy_b_reclaim: "#db2777",
   strategy_b_high_conviction: "#2563eb",
   strategy_a_core_tactical: "#7c3aed",
+  dca_stockpile_chan: "#0d9488",
 };
 
 const VARIANT_COLOR_DARK: Record<string, string> = {
@@ -43,6 +44,7 @@ const VARIANT_COLOR_DARK: Record<string, string> = {
   strategy_b_reclaim: "#f472b6",
   strategy_b_high_conviction: "#60a5fa",
   strategy_a_core_tactical: "#a78bfa",
+  dca_stockpile_chan: "#2dd4bf",
 };
 
 const FALLBACK_COLOR = "#64748b";
@@ -82,6 +84,20 @@ const SGOV_OPTIONS: { key: number; label: string }[] = [
   { key: 0.05, label: "5%" },
 ];
 
+type ContributionFreqKey = "weekly" | "biweekly" | "monthly";
+
+type DcaParams = {
+  initialCapital: number;
+  contributionAmount: number;
+  contributionFreq: ContributionFreqKey;
+};
+
+const FREQ_OPTIONS: { key: ContributionFreqKey; label: string }[] = [
+  { key: "weekly", label: "Weekly" },
+  { key: "biweekly", label: "Biweekly" },
+  { key: "monthly", label: "Monthly" },
+];
+
 // Quick date-range presets for the dynamic backtest window (Day 0 selection).
 const WINDOW_PRESETS: { key: string; label: string; years: number | null }[] = [
   { key: "1Y", label: "1Y", years: 1 },
@@ -118,6 +134,12 @@ export default function BacktestPage() {
   const [stepDays, setStepDays] = useState<number>(5);
   const [sgovYield, setSgovYield] = useState<number>(0.04);
 
+  // ---------- contribution mode (lump sum vs paycheck DCA) ----------
+  const [mode, setMode] = useState<"lump" | "dca">("lump");
+  const [startCapital, setStartCapital] = useState<string>("10000");
+  const [contributionAmount, setContributionAmount] = useState<string>("1000");
+  const [contributionFreq, setContributionFreq] = useState<ContributionFreqKey>("biweekly");
+
   // ---------- dynamic window (Day 0) ----------
   // Default "5Y" preset so the first SPY run starts ~5 years ago, not at the
   // oldest cached bar. "custom" when From/To are edited manually.
@@ -139,12 +161,14 @@ export default function BacktestPage() {
     sgovYield: number;
     startDate: string;
     endDate: string;
+    dca: DcaParams | null;
   }>({
     symbol: "SPY",
     step: 5,
     sgovYield: 0.04,
     startDate: presetStartDate(5),
     endDate: "",
+    dca: null,
   });
 
   // ---------- legend visibility ----------
@@ -184,6 +208,7 @@ export default function BacktestPage() {
       yieldPct: number,
       start?: string,
       end?: string,
+      dca?: DcaParams,
     ) => {
       const trimmed = symbol.trim().toUpperCase();
       if (!trimmed) return;
@@ -195,6 +220,7 @@ export default function BacktestPage() {
         sgovYield: yieldPct,
         startDate: start ?? "",
         endDate: end ?? "",
+        dca: dca ?? null,
       };
       setRunning(true);
       setError(null);
@@ -202,6 +228,9 @@ export default function BacktestPage() {
         const res = await fetchBacktest(trimmed, {
           step,
           sgovYield: yieldPct,
+          initialCapital: dca ? dca.initialCapital : undefined,
+          contributionAmount: dca ? dca.contributionAmount : undefined,
+          contributionFreq: dca ? dca.contributionFreq : undefined,
           startDate: start ?? "",
           endDate: end ?? "",
         });
@@ -217,6 +246,21 @@ export default function BacktestPage() {
       }
     },
     [],
+  );
+
+  /** Build the DCA params from current state (or explicit overrides for
+   *  handlers that change the mode/frequency and re-run immediately). */
+  const dcaParams = useCallback(
+    (overrides?: { mode?: "lump" | "dca"; contributionFreq?: ContributionFreqKey }) => {
+      const m = overrides?.mode ?? mode;
+      if (m !== "dca") return undefined;
+      return {
+        initialCapital: Math.max(0, Number(startCapital) || 0),
+        contributionAmount: Math.max(0, Number(contributionAmount) || 0),
+        contributionFreq: overrides?.contributionFreq ?? contributionFreq,
+      } satisfies DcaParams;
+    },
+    [mode, startCapital, contributionAmount, contributionFreq],
   );
 
   // Initial mount: auto-run SPY with the default parameters (5Y window).
@@ -353,6 +397,30 @@ export default function BacktestPage() {
       title: "0%",
     });
 
+    // Paycheck DCA mode: subtle dashed cost-basis baseline on the equity pane
+    // so every strategy's portfolio value can be compared against the total
+    // capital contributed (initial deposit + paychecks) at each date.
+    if ((report.contribution_amount ?? 0) > 0 && report.results.length > 0) {
+      const contributed = chart.addSeries(
+        LineSeries,
+        {
+          color: isDarkRef.current ? "#8e8e93" : "#a1a1a6",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          title: "Total Contributed",
+        },
+        0,
+      );
+      contributed.setData(
+        report.results[0].equity_curve.map((pt) => ({
+          time: pt.date as `${number}-${number}-${number}`,
+          value: pt.contributed ?? 0,
+        })),
+      );
+    }
+
     // Pane 0 (equity) gets most of the vertical space; pane 1 (drawdown) a strip.
     const panes = chart.panes();
     panes[0]?.setStretchFactor(2.4);
@@ -386,6 +454,11 @@ export default function BacktestPage() {
       pair.drawdown.applyOptions({ visible, color });
     }
   }, [report, hiddenVariants, isDark]);
+
+  // ---------- derived display state ----------
+  const dcaActive =
+    (report?.contribution_amount ?? 0) > 0 &&
+    (report?.contribution_freq ?? "none") !== "none";
 
   // ---------- derived table highlights ----------
   const { bestSharpeName, bestMaxDdName } = useMemo(() => {
@@ -433,7 +506,7 @@ export default function BacktestPage() {
                 onClick={() => {
                   setActiveSymbol(sym);
                   setCustomTicker("");
-                  void runBacktest(sym, stepDays, sgovYield, startDate, endDate);
+                  void runBacktest(sym, stepDays, sgovYield, startDate, endDate, dcaParams());
                 }}
               >
                 {sym}
@@ -451,7 +524,7 @@ export default function BacktestPage() {
             onChange={(e) => setCustomTicker(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
-                void runBacktest(customTicker, stepDays, sgovYield, startDate, endDate);
+                void runBacktest(customTicker, stepDays, sgovYield, startDate, endDate, dcaParams());
               }
             }}
           />
@@ -502,11 +575,145 @@ export default function BacktestPage() {
                 sgovYield,
                 startDate,
                 endDate,
+                dcaParams(),
               )
             }
           >
             {running ? "Running…" : "Run Backtest"}
           </button>
+        </div>
+
+        {/* ---------- Contribution mode: Lump Sum vs Paycheck DCA ---------- */}
+        <div
+          className="row"
+          style={{
+            borderTop: "1px solid var(--line-soft)",
+            paddingTop: 10,
+            marginTop: 10,
+            gap: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          <label className="muted" style={{ fontSize: 12 }}>
+            Mode
+          </label>
+          <div className="seg-control">
+            <button
+              type="button"
+              className={mode === "lump" ? "seg-btn active" : "seg-btn"}
+              onClick={() => {
+                if (mode === "lump") return;
+                setMode("lump");
+                void runBacktest(
+                  customTicker.trim() ? customTicker : activeSymbol,
+                  stepDays,
+                  sgovYield,
+                  startDate,
+                  endDate,
+                  undefined,
+                );
+              }}
+            >
+              Lump Sum ($100k)
+            </button>
+            <button
+              type="button"
+              className={mode === "dca" ? "seg-btn active" : "seg-btn"}
+              onClick={() => {
+                if (mode === "dca") return;
+                setMode("dca");
+                void runBacktest(
+                  customTicker.trim() ? customTicker : activeSymbol,
+                  stepDays,
+                  sgovYield,
+                  startDate,
+                  endDate,
+                  dcaParams({ mode: "dca" }),
+                );
+              }}
+            >
+              Paycheck DCA
+            </button>
+          </div>
+
+          {mode === "dca" && (
+            <>
+              <label className="muted" style={{ fontSize: 12 }}>
+                Start $
+              </label>
+              <input
+                type="number"
+                className="input mono"
+                style={{ width: 92 }}
+                aria-label="Starting capital in dollars"
+                value={startCapital}
+                min={0}
+                step={500}
+                onChange={(e) => setStartCapital(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    void runBacktest(
+                      customTicker.trim() ? customTicker : activeSymbol,
+                      stepDays,
+                      sgovYield,
+                      startDate,
+                      endDate,
+                      dcaParams(),
+                    );
+                  }
+                }}
+              />
+
+              <label className="muted" style={{ fontSize: 12 }}>
+                Add $
+              </label>
+              <input
+                type="number"
+                className="input mono"
+                style={{ width: 92 }}
+                aria-label="Paycheck contribution amount in dollars per period"
+                value={contributionAmount}
+                min={0}
+                step={100}
+                onChange={(e) => setContributionAmount(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    void runBacktest(
+                      customTicker.trim() ? customTicker : activeSymbol,
+                      stepDays,
+                      sgovYield,
+                      startDate,
+                      endDate,
+                      dcaParams(),
+                    );
+                  }
+                }}
+              />
+
+              <div className="seg-control">
+                {FREQ_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    className={contributionFreq === opt.key ? "seg-btn active" : "seg-btn"}
+                    onClick={() => {
+                      setContributionFreq(opt.key);
+                      void runBacktest(
+                        customTicker.trim() ? customTicker : activeSymbol,
+                        stepDays,
+                        sgovYield,
+                        startDate,
+                        endDate,
+                        dcaParams({ contributionFreq: opt.key }),
+                      );
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
         {/* ---------- Date Range / Day 0 window controls ---------- */}
@@ -540,6 +747,7 @@ export default function BacktestPage() {
                     sgovYield,
                     start,
                     "",
+                    dcaParams(),
                   );
                 }}
               >
@@ -570,6 +778,7 @@ export default function BacktestPage() {
                   sgovYield,
                   startDate,
                   endDate,
+                  dcaParams(),
                 );
               }
             }}
@@ -597,6 +806,7 @@ export default function BacktestPage() {
                   sgovYield,
                   startDate,
                   endDate,
+                  dcaParams(),
                 );
               }
             }}
@@ -608,7 +818,9 @@ export default function BacktestPage() {
       <div className="card">
         <div className="card-title">Equity Curve &amp; Underwater Drawdown (%)</div>
         <p className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
-          Top: portfolio value ($100k start) · Bottom: peak-to-trough drawdown (%)
+          Top: portfolio value ({dcaActive
+            ? `$${(report?.initial_capital ?? 100000).toLocaleString("en-US")} start + $${(report?.contribution_amount ?? 0).toLocaleString("en-US")} ${(report?.contribution_freq ?? "").toLowerCase()} paychecks`
+            : "$100k start"}) · Bottom: peak-to-trough drawdown (%)
         </p>
 
         {/* clickable legend toggles */}
@@ -662,15 +874,17 @@ export default function BacktestPage() {
             <button
               className="btn"
               style={{ alignSelf: "flex-start" }}
-              onClick={() =>
+              onClick={() => {
+                const lp = lastParamsRef.current;
                 void runBacktest(
-                  lastParamsRef.current.symbol,
-                  lastParamsRef.current.step,
-                  lastParamsRef.current.sgovYield,
-                  lastParamsRef.current.startDate,
-                  lastParamsRef.current.endDate,
-                )
-              }
+                  lp.symbol,
+                  lp.step,
+                  lp.sgovYield,
+                  lp.startDate,
+                  lp.endDate,
+                  lp.dca ?? undefined,
+                );
+              }}
             >
               Retry
             </button>
@@ -696,7 +910,16 @@ export default function BacktestPage() {
               ({report.start_date} → {report.end_date}) ·{" "}
               {report.bars_evaluated} evaluation points · SGOV{" "}
               {(report.sgov_annual_yield * 100).toFixed(1)}%
-            </span>
+            </span>{" "}
+            {dcaActive && (
+              <span className="badge up">
+                Total Contributed: $
+                {(report.results[0]?.total_contributed ??
+                  report.initial_capital ??
+                  0
+                ).toLocaleString("en-US", { maximumFractionDigits: 0 })}
+              </span>
+            )}
           </div>
 
           <div className="md-report-table-wrap" style={{ margin: 0 }}>
@@ -706,9 +929,11 @@ export default function BacktestPage() {
                   <th>Variant</th>
                   <th>Return</th>
                   <th>CAGR</th>
+                  <th>XIRR</th>
                   <th>MaxDD</th>
                   <th>Sharpe</th>
                   <th>Calmar</th>
+                  <th>Ending ($)</th>
                   <th>Time in Mkt</th>
                   <th>Def Exits</th>
                   <th>Whipsaws</th>
@@ -717,7 +942,13 @@ export default function BacktestPage() {
               <tbody>
                 {report.results.map((r) => (
                   <tr key={r.variant.name}>
-                    <td title={r.variant.description}>
+                    <td
+                      title={
+                        dcaActive && r.variant.name === "buy_and_hold"
+                          ? `${r.variant.description} (Passive DCA)`
+                          : r.variant.description
+                      }
+                    >
                       <span
                         aria-hidden
                         style={{
@@ -731,7 +962,9 @@ export default function BacktestPage() {
                         }}
                       />
                       <span className="mono" style={{ fontSize: 12 }}>
-                        {r.variant.name}
+                        {dcaActive && r.variant.name === "buy_and_hold"
+                          ? "buy_and_hold (Passive DCA)"
+                          : r.variant.name}
                       </span>
                     </td>
                     <td
@@ -745,6 +978,18 @@ export default function BacktestPage() {
                       {r.total_return_pct.toFixed(1)}%
                     </td>
                     <td className="mono">{r.cagr_pct.toFixed(2)}%</td>
+                    <td
+                      className="mono"
+                      style={
+                        r.xirr_pct == null
+                          ? undefined
+                          : { color: r.xirr_pct >= 0 ? "var(--up)" : "var(--down)" }
+                      }
+                    >
+                      {r.xirr_pct != null
+                        ? `${r.xirr_pct >= 0 ? "+" : ""}${r.xirr_pct.toFixed(2)}%`
+                        : "—"}
+                    </td>
                     <td
                       className="mono"
                       style={
@@ -766,6 +1011,11 @@ export default function BacktestPage() {
                       {r.sharpe_ratio.toFixed(2)}
                     </td>
                     <td className="mono">{r.calmar_ratio.toFixed(2)}</td>
+                    <td className="mono">
+                      {r.ending_value != null
+                        ? `$${r.ending_value.toLocaleString("en-US", { maximumFractionDigits: 0 })}`
+                        : "—"}
+                    </td>
                     <td className="mono">{r.time_in_market_pct.toFixed(1)}%</td>
                     <td className="mono">{r.defensive_switches}</td>
                     <td className="mono">{r.whipsaw_exits}</td>
@@ -779,6 +1029,8 @@ export default function BacktestPage() {
             Highest Sharpe and lowest Max Drawdown highlighted in green. Zero
             lookahead: each evaluation point only uses data available at that
             bar; cash parked in SGOV accrues the configured annual yield.
+            {dcaActive &&
+              " In paycheck DCA mode, CAGR is time-weighted (deposit-free NAV) while XIRR is the money-weighted return on all contributed capital."}
           </p>
         </div>
       )}

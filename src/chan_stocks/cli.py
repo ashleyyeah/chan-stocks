@@ -150,6 +150,26 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional window end date; later bars are never seen (default: latest bar).",
     )
     backtest_parser.add_argument(
+        "--initial",
+        type=float,
+        default=100_000,
+        dest="initial_capital",
+        help="Initial capital in dollars (default: 100000).",
+    )
+    backtest_parser.add_argument(
+        "--dca",
+        type=float,
+        default=0.0,
+        dest="contribution_amount",
+        help="Paycheck contribution amount in dollars per period (default: 0 = lump sum).",
+    )
+    backtest_parser.add_argument(
+        "--freq",
+        choices=["none", "weekly", "biweekly", "monthly"],
+        default="none",
+        help="Contribution frequency for paycheck DCA mode (default: none).",
+    )
+    backtest_parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -291,6 +311,9 @@ def _cmd_backtest(args: argparse.Namespace, config_path: str | None) -> int:
         step_days=args.step,
         warmup_bars=args.warmup,
         sgov_annual_yield=args.sgov_yield,
+        initial_capital=args.initial_capital,
+        contribution_amount=args.contribution_amount,
+        contribution_freq=args.freq,
         start_date=args.start,
         end_date=args.end,
     )
@@ -299,15 +322,25 @@ def _cmd_backtest(args: argparse.Namespace, config_path: str | None) -> int:
         print(report.model_dump_json(indent=2))
         return 0
 
+    dca_active = report.contribution_amount > 0 and report.contribution_freq != "none"
+
     print(f"\n=== Walk-forward backtest: {report.symbol} ({report.start_date} -> {report.end_date}) ===")
     print(
         f"Bars evaluated: {report.bars_evaluated} | step: {report.step_days}d | "
         f"SGOV yield: {report.sgov_annual_yield:.2%}"
     )
+    if dca_active:
+        print(
+            f"Paycheck DCA: ${report.contribution_amount:,.2f} {report.contribution_freq} "
+            f"on top of ${report.initial_capital:,.2f} initial capital"
+        )
 
-    header = ("Variant", "Return", "CAGR", "MaxDD", "Sharpe", "TimeInMkt", "DefExits", "Whipsaws")
-    rows = [
-        (
+    header = ["Variant", "Return", "CAGR", "MaxDD", "Sharpe", "TimeInMkt", "DefExits", "Whipsaws"]
+    if dca_active:
+        header += ["Contrib", "Ending", "XIRR"]
+    rows = []
+    for r in report.results:
+        row = [
             r.variant.name,
             f"{r.total_return_pct:+.2f}%",
             f"{r.cagr_pct:+.2f}%",
@@ -316,9 +349,14 @@ def _cmd_backtest(args: argparse.Namespace, config_path: str | None) -> int:
             f"{r.time_in_market_pct:.1f}%",
             str(r.defensive_switches),
             str(r.whipsaw_exits),
-        )
-        for r in report.results
-    ]
+        ]
+        if dca_active:
+            row += [
+                f"${r.total_contributed:,.0f}",
+                f"${r.ending_value:,.0f}",
+                f"{r.xirr_pct:+.2f}%",
+            ]
+        rows.append(row)
     widths = [
         max(len(header[i]), *(len(row[i]) for row in rows)) if rows else len(header[i])
         for i in range(len(header))
