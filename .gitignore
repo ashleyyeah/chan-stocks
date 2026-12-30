@@ -16,8 +16,8 @@ config.yaml
 *.db
 *.sqlite
 *.sqlite3
-reports/
-!reports/.gitkeep
+/reports/
+!/reports/.gitkeep
 
 # Frontend (Next.js)
 web/node_modules/
