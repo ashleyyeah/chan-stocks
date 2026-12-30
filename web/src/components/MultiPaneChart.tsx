@@ -1207,7 +1207,8 @@ export default function MultiPaneChart({
     const bar = activeBar ?? lastBar;
 
     return {
-      dateLabel: hoveredTime != null ? formatHoverTime(hoveredTime) : null,
+      isHovering: hoveredTime != null,
+      dateLabel: bar != null ? formatHoverTime(bar.time) : "—",
       open: fmt(bar?.open ?? null),
       high: fmt(bar?.high ?? null),
       low: fmt(bar?.low ?? null),
@@ -1296,76 +1297,89 @@ export default function MultiPaneChart({
 
   return (
     <div>
-      <div
-        className="row"
-        style={{
-          fontSize: 12,
-          gap: 12,
-          padding: "4px 2px 8px",
-          flexWrap: "wrap",
-        }}
-      >
-        <strong style={{ fontSize: 14 }}>{symbol}</strong>
-        <span className="badge neutral">{tfLabel}</span>
-        {loadingMoreHistory && (
-          <span className="muted" style={{ fontSize: 11 }}>
-            Loading earlier…
-          </span>
-        )}
-        {legend.dateLabel != null ? (
+      {/* Dedicated 2-row header so crosshair hover readouts never wrap or shift overlay toggles */}
+      <div className="stack" style={{ gap: 6, padding: "2px 2px 8px" }}>
+        {/* Row 1: Static ticker identity + overlay toggles */}
+        <div
+          className="row"
+          style={{
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 8,
+            flexWrap: "wrap",
+          }}
+        >
+          <div className="row" style={{ gap: 8, alignItems: "center" }}>
+            <strong style={{ fontSize: 14 }}>{symbol}</strong>
+            <span className="badge neutral">{tfLabel}</span>
+            {loadingMoreHistory && (
+              <span className="muted" style={{ fontSize: 11 }}>
+                Loading earlier…
+              </span>
+            )}
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+            {(Object.keys(CHAN_TOGGLE_LABELS) as (keyof ChanOverlayOptions)[]).map(
+              (key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={chanToggles[key]}
+                  onClick={() => toggleChanOverlay(key)}
+                  style={toggleStyle(chanToggles[key])}
+                >
+                  {CHAN_TOGGLE_LABELS[key]}
+                </button>
+              ),
+            )}
+            {timeframe === "1Day" && weeklyChan?.active_zhongshu && (
+              <button
+                type="button"
+                aria-pressed={showWeeklyBox}
+                onClick={() => setShowWeeklyBox((v) => !v)}
+                style={toggleStyle(showWeeklyBox)}
+              >
+                Weekly Box
+              </button>
+            )}
+            <button
+              type="button"
+              aria-pressed={showLegend}
+              onClick={() => setShowLegend((v) => !v)}
+              style={toggleStyle(showLegend)}
+            >
+              Legend
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Fixed-format tabular OHLC + MA readout (no length jumps on hover) */}
+        <div
+          className="row mono"
+          style={{
+            fontSize: 11.5,
+            gap: "4px 12px",
+            flexWrap: "wrap",
+            alignItems: "center",
+            minHeight: 22,
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
           <span
             className="badge neutral mono"
-            style={{ fontVariantNumeric: "tabular-nums" }}
+            style={{
+              fontVariantNumeric: "tabular-nums",
+              fontWeight: legend.isHovering ? 600 : 500,
+            }}
           >
             {legend.dateLabel} · O {legend.open} H {legend.high} L {legend.low}{" "}
             C {legend.close}
           </span>
-        ) : (
-          <span className="mono">Close {legend.close}</span>
-        )}
-        <span className="mono" style={{ color: ind.ema21 }}>
-          EMA21 {legend.ema21}
-        </span>
-        <span className="mono" style={{ color: ind.sma50 }}>
-          SMA50 {legend.sma50}
-        </span>
-        <span className="mono" style={{ color: ind.sma120 }}>
-          SMA120 {legend.sma120}
-        </span>
-        <span className="mono" style={{ color: ind.sma200 }}>
-          SMA200 {legend.sma200}
-        </span>
-        {(Object.keys(CHAN_TOGGLE_LABELS) as (keyof ChanOverlayOptions)[]).map(
-          (key) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={chanToggles[key]}
-              onClick={() => toggleChanOverlay(key)}
-              style={toggleStyle(chanToggles[key])}
-            >
-              {CHAN_TOGGLE_LABELS[key]}
-            </button>
-          ),
-        )}
-        {timeframe === "1Day" && weeklyChan?.active_zhongshu && (
-          <button
-            type="button"
-            aria-pressed={showWeeklyBox}
-            onClick={() => setShowWeeklyBox((v) => !v)}
-            style={toggleStyle(showWeeklyBox)}
-          >
-            Weekly Box
-          </button>
-        )}
-        <button
-          type="button"
-          aria-pressed={showLegend}
-          onClick={() => setShowLegend((v) => !v)}
-          style={toggleStyle(showLegend)}
-        >
-          Legend
-        </button>
+          <span style={{ color: ind.ema21 }}>EMA21 {legend.ema21}</span>
+          <span style={{ color: ind.sma50 }}>SMA50 {legend.sma50}</span>
+          <span style={{ color: ind.sma120 }}>SMA120 {legend.sma120}</span>
+          <span style={{ color: ind.sma200 }}>SMA200 {legend.sma200}</span>
+        </div>
       </div>
       <div style={{ position: "relative" }}>
         <div
