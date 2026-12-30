@@ -84,6 +84,20 @@ class EnvSettings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
 
+    # --- Multi-user / PostgreSQL (Chunk 12) ---
+    # SQLite for local dev & tests, e.g. postgresql+psycopg://user:pass@host:5432/chan_stocks in Docker/VPS
+    database_url: str = "sqlite:///data/chan_app.db"
+    # When False, the app runs in single-user local-dev mode with an implicit local admin user.
+    # Set to true in production to require login for every request.
+    auth_required: bool = False
+    # Set true when serving behind HTTPS (Caddy) so session cookies get the Secure flag.
+    session_cookie_secure: bool = False
+    session_ttl_days: int = 30
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
+    frontend_base_url: str = "http://localhost:3000"
+
     slack_webhook_url: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
