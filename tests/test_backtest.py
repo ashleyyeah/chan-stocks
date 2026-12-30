@@ -43,8 +43,9 @@ def test_default_variants_contract() -> None:
         "buy_and_hold",
         "strategy_b_strict",
         "strategy_b_unfiltered",
+        "strategy_b_zero_tol",
+        "strategy_b_high_conviction",
         "strategy_a_core_tactical",
-        "strategy_b_reclaim_buy2",
     ]
 
 
@@ -52,7 +53,7 @@ def test_backtest_returns_all_variants_and_valid_metrics(v_shape_df: pd.DataFram
     report = run_walk_forward_backtest(v_shape_df, "TEST", step_days=10, warmup_bars=120)
 
     assert report.symbol == "TEST"
-    assert len(report.results) == 5
+    assert len(report.results) == 6
     assert [r.variant.name for r in report.results] == [
         v.name for v in default_backtest_variants()
     ]
@@ -75,6 +76,10 @@ def test_backtest_returns_all_variants_and_valid_metrics(v_shape_df: pd.DataFram
         for pt in r.equity_curve:
             assert math.isfinite(pt.equity)
             assert pt.drawdown_pct >= 0.0
+
+    # Strategy A's 70% core is never sold: time in market can never drop below 70%.
+    strat_a = next(r for r in report.results if r.variant.name == "strategy_a_core_tactical")
+    assert strat_a.time_in_market_pct >= 70.0
 
 
 def test_zero_lookahead_future_bars_cannot_change_past(v_shape_df: pd.DataFrame) -> None:
@@ -138,7 +143,7 @@ def test_backtest_api_endpoint(tmp_path: Path) -> None:
     body = resp.json()
     assert body["symbol"] == "SPY"
     assert body["step_days"] == 10
-    assert len(body["results"]) == 5
+    assert len(body["results"]) == 6
     names = [r["variant"]["name"] for r in body["results"]]
     assert names == [v.name for v in default_backtest_variants()]
     for r in body["results"]:

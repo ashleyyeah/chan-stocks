@@ -59,7 +59,7 @@ def _call_tool(server, name: str, arguments: dict) -> dict:
     return json.loads(result.content[0].text)
 
 
-def test_mcp_lists_four_spec_tools(tmp_path: Path) -> None:
+def test_mcp_lists_spec_tools_including_backtest(tmp_path: Path) -> None:
     config, env, store, provider = _seeded_env(tmp_path)
     server = create_mcp_server(config, env, store=store, provider=provider)
 
@@ -68,7 +68,13 @@ def test_mcp_lists_four_spec_tools(tmp_path: Path) -> None:
 
     tools = asyncio.run(_list())
     names = {tool.name for tool in tools}
-    assert {"get_ohlcv", "get_indicators", "get_chan_structure", "generate_morning_report"} <= names
+    assert {
+        "get_ohlcv",
+        "get_indicators",
+        "get_chan_structure",
+        "generate_morning_report",
+        "run_backtest",
+    } <= names
 
 
 def test_mcp_call_ohlcv_and_indicators(tmp_path: Path) -> None:
@@ -136,6 +142,40 @@ def test_mcp_call_chan_structure_and_report(tmp_path: Path) -> None:
     assert Path(report["report_path"]).exists()
     assert Path(report["html_path"]).exists()
     assert Path(report["json_path"]).exists()
+
+
+def test_mcp_run_backtest_returns_all_variants(tmp_path: Path) -> None:
+    config, env, store, provider = _seeded_env(tmp_path)
+    server = create_mcp_server(config, env, store=store, provider=provider)
+
+    result = _call_tool(
+        server, "run_backtest", {"symbol": "SPY", "step_days": 10, "warmup_bars": 120}
+    )
+    assert result["symbol"] == "SPY"
+    assert result["bars_evaluated"] > 0
+    variant_names = [v["variant"] for v in result["variants"]]
+    assert len(variant_names) == 6
+    assert variant_names == [
+        "buy_and_hold",
+        "strategy_b_strict",
+        "strategy_b_unfiltered",
+        "strategy_b_zero_tol",
+        "strategy_b_high_conviction",
+        "strategy_a_core_tactical",
+    ]
+    for v in result["variants"]:
+        assert {"total_return_pct", "cagr_pct", "max_drawdown_pct", "sharpe_ratio"} <= set(v)
+
+    # Unknown symbol: ValueError surfaced through the MCP layer.
+    from mcp.server.mcpserver.exceptions import UnexpectedToolError
+
+    async def _missing():
+        return await server.call_tool("run_backtest", {"symbol": "NOPE"})
+
+    with pytest.raises(UnexpectedToolError) as exc_info:
+        asyncio.run(_missing())
+    assert isinstance(exc_info.value.__cause__, ValueError)
+    assert "NOPE" in str(exc_info.value.__cause__)
 
 
 def test_cli_help_includes_serve_and_mcp() -> None:

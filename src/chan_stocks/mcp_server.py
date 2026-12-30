@@ -1,8 +1,8 @@
-"""Local MCP server exposing the four Chan-Stocks analysis tools (SPEC Section 7).
+"""Local MCP server exposing the Chan-Stocks analysis tools (SPEC Section 7).
 
 Tools: ``get_ohlcv``, ``get_indicators``, ``get_chan_structure``,
-``generate_morning_report``. Runs over stdio / SSE / streamable-HTTP via the
-``mcp`` package's ``MCPServer``.
+``generate_morning_report``, ``run_backtest``. Runs over stdio / SSE /
+streamable-HTTP via the ``mcp`` package's ``MCPServer``.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from chan_stocks.config import (
     load_app_config,
     load_env_settings,
 )
+from chan_stocks.backtest import run_walk_forward_backtest
 from chan_stocks.data import (
     MarketDataProvider,
     MarketDataStore,
@@ -172,6 +173,55 @@ def create_mcp_server(
             "json_path": str(result["json_path"]),
             "markdown": result["markdown"],
             "ticker_count": len(payload.tickers),
+        }
+
+    @server.tool()
+    def run_backtest(
+        symbol: str,
+        step_days: int = 5,
+        warmup_bars: int = 260,
+        sgov_annual_yield: float = 0.04,
+    ) -> dict:
+        """Zero-lookahead walk-forward backtest of portfolio-rule variants.
+
+        Loads cached daily bars and evaluates all default variants (textbook
+        Strategy B baseline plus strict/zero-tolerance/high-conviction/Strategy A
+        alternatives and buy-and-hold). Returns compact per-variant summary
+        metrics without the full equity curve.
+        """
+        sym = symbol.upper()
+        daily_df = store.load_bars(sym, "1Day")  # type: ignore[arg-type]
+        if daily_df.empty:
+            raise ValueError(
+                f"No cached 1Day bars for symbol {sym!r}; run `chan-stocks sync` first."
+            )
+        report = run_walk_forward_backtest(
+            daily_df,
+            sym,
+            step_days=step_days,
+            warmup_bars=warmup_bars,
+            sgov_annual_yield=sgov_annual_yield,
+        )
+        return {
+            "symbol": report.symbol,
+            "start_date": report.start_date,
+            "end_date": report.end_date,
+            "bars_evaluated": report.bars_evaluated,
+            "variants": [
+                {
+                    "variant": r.variant.name,
+                    "total_return_pct": r.total_return_pct,
+                    "cagr_pct": r.cagr_pct,
+                    "max_drawdown_pct": r.max_drawdown_pct,
+                    "sharpe_ratio": r.sharpe_ratio,
+                    "calmar_ratio": r.calmar_ratio,
+                    "time_in_market_pct": r.time_in_market_pct,
+                    "defensive_switches": r.defensive_switches,
+                    "whipsaw_exits": r.whipsaw_exits,
+                    "trades_count": r.trades_count,
+                }
+                for r in report.results
+            ],
         }
 
     return server

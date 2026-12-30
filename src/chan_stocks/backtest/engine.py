@@ -38,11 +38,11 @@ _WEIGHTS_STRATEGY_B = {
     "weekly_zhongshu_chop": 0.50,
     "weekly_downtrend": 0.10,
 }
+# Strategy A: 70% core is never sold; only the 30% tactical sleeve is re-deployed.
 _WEIGHTS_STRATEGY_A = {
-    "weekly_uptrend": 0.70,
-    "weekly_zhongshu_chop": 0.50,
-    # Strategy A keeps the 70% core untouched even in defensive regimes.
-    "weekly_downtrend": 0.70,
+    "weekly_uptrend": 1.00,        # 70% core + 30% tactical fully invested
+    "weekly_zhongshu_chop": 0.85,  # 70% core + 15% tactical
+    "weekly_downtrend": 0.70,      # 70% core untouched, 30% tactical in SGOV
 }
 
 # V-bottom / Weekly ZD reclaim re-entry weights in from a near-full-cash position.
@@ -60,6 +60,10 @@ class BacktestVariant(BaseModel):
     strict_weekly_sell3_filter: bool = True
     overlap_tolerance_pct: float = Field(default=0.01, ge=0.0, le=0.05)
     allow_zhongshu_reclaim_buy2: bool = False
+    # Optional regime weight overrides (else fall back to the strategy tables).
+    uptrend_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    chop_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    downtrend_weight: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class EquityPoint(BaseModel):
@@ -105,7 +109,7 @@ class BacktestReport(BaseModel):
 
 
 def default_backtest_variants() -> list[BacktestVariant]:
-    """The 5 textbook + alternative variants evaluated by default."""
+    """The 6 textbook + alternative variants evaluated by default."""
     return [
         BacktestVariant(
             name="buy_and_hold",
@@ -114,7 +118,7 @@ def default_backtest_variants() -> list[BacktestVariant]:
         ),
         BacktestVariant(
             name="strategy_b_strict",
-            description="Textbook Strategy B + Strict Weekly 3rd Sell filter",
+            description="Textbook Strategy B (70/50/10) + Strict Weekly 3rd Sell filter",
             strategy_mode="strategy_b",
             strict_weekly_sell3_filter=True,
             overlap_tolerance_pct=0.01,
@@ -127,19 +131,28 @@ def default_backtest_variants() -> list[BacktestVariant]:
             overlap_tolerance_pct=0.01,
         ),
         BacktestVariant(
-            name="strategy_a_core_tactical",
-            description="Strategy A (70% core + 30% tactical sleeve)",
-            strategy_mode="strategy_a",
+            name="strategy_b_zero_tol",
+            description="Strategy B + Strict filter + 0.0% strict textbook boundary tolerance",
+            strategy_mode="strategy_b",
             strict_weekly_sell3_filter=True,
-            overlap_tolerance_pct=0.01,
+            overlap_tolerance_pct=0.0,
         ),
         BacktestVariant(
-            name="strategy_b_reclaim_buy2",
-            description="Strategy B + V-bottom / Weekly ZD reclaim re-entry",
+            name="strategy_b_high_conviction",
+            description="Higher-exposure Strategy B (90/60/10) + Strict filter",
             strategy_mode="strategy_b",
             strict_weekly_sell3_filter=True,
             overlap_tolerance_pct=0.01,
-            allow_zhongshu_reclaim_buy2=True,
+            uptrend_weight=0.90,
+            chop_weight=0.60,
+            downtrend_weight=0.10,
+        ),
+        BacktestVariant(
+            name="strategy_a_core_tactical",
+            description="Strategy A (70% core untouched + 30% tactical sleeve: 100/85/70) + Strict filter",
+            strategy_mode="strategy_a",
+            strict_weekly_sell3_filter=True,
+            overlap_tolerance_pct=0.01,
         ),
     ]
 
@@ -233,8 +246,21 @@ def _decide_variant_weight(
     )
     regime = directive.macro_regime
 
-    weights = _WEIGHTS_STRATEGY_A if variant.strategy_mode == "strategy_a" else _WEIGHTS_STRATEGY_B
-    weight = weights.get(regime, 0.50)
+    # Regime-specific override on the variant wins; else fall back to strategy tables.
+    overrides = {
+        "weekly_uptrend": variant.uptrend_weight,
+        "weekly_zhongshu_chop": variant.chop_weight,
+        "weekly_downtrend": variant.downtrend_weight,
+    }
+    if overrides.get(regime) is not None:
+        weight = float(overrides[regime])
+    else:
+        weights = (
+            _WEIGHTS_STRATEGY_A
+            if variant.strategy_mode == "strategy_a"
+            else _WEIGHTS_STRATEGY_B
+        )
+        weight = weights.get(regime, 0.50)
 
     # V-bottom / Weekly ZD reclaim re-entry: step back up from near-cash when the
     # weekly Zhongshu is reclaimed and a daily Buy-2/Buy-3/expansion signal fires.
