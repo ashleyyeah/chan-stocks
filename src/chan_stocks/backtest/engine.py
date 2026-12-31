@@ -33,6 +33,12 @@ from chan_stocks.chan import (
     detect_zhongshus,
     evaluate_interval_nesting,
 )
+from chan_stocks.chan.engine import (
+    _apply_fractal_to_pivots,
+    _derive_trend_state,
+    _remap_signal_zhongshu_indices,
+    expand_l2_zhongshus,
+)
 from chan_stocks.config import PortfolioConfig
 from chan_stocks.data import resample_daily_to_weekly
 from chan_stocks.indicators import compute_all_indicators, extract_indicator_snapshot
@@ -420,9 +426,15 @@ class _ChanStructureTracker:
     metrics read it through the same clamp/NaN-filter as the reference engine.
     """
 
-    def __init__(self, macd_hist: list[float], min_merged_gap: int = 3) -> None:
+    def __init__(
+        self,
+        macd_hist: list[float],
+        min_merged_gap: int = 3,
+        min_raw_gap: int = 3,
+    ) -> None:
         self.macd_hist = macd_hist
         self.min_merged_gap = min_merged_gap
+        self.min_raw_gap = min_raw_gap
         self.merged: list[MergedBar] = []
         self.direction = 1  # +1 up, -1 down (merge_klines state)
         self.stable_fractals: list[Fractal] = []
@@ -558,57 +570,56 @@ class _ChanStructureTracker:
             self.provisional = new_prov
             if new_prov is not None:
                 self._apply_fractal(self.provisional)
-            # A rollback + single re-apply can only differ from the pre-flip
-            # state in pivot-list length and/or its last element. If they match,
-            # nothing structural changed: keep the old version so the pure
-            # function op caches stay valid.
+            # A rollback + single re-apply can touch up to the last 3 pivots
+            # (when a start-pivot snap or pop-extend fires). Keep the old
+            # version only when both length and the trailing 3 pivots match.
             if len(self.pivots) == len(old_pivots) and (
-                not self.pivots or self.pivots[-1] == old_pivots[-1]
+                self.pivots[-3:] == old_pivots[-3:]
             ):
                 self.version = old_version
             return
         if self.provisional is not None:
             self._apply_fractal(self.provisional)
 
-    # -- stroke stage (verbatim build_strokes pivot logic) ------------------
+    # -- stroke stage (shared Lesson 77 build_strokes pivot logic) ----------
     def _apply_fractal(self, f: Fractal) -> None:
-        if not self.pivots:
-            self.pivots.append(f)
-            self._bump_version()
+        action = _apply_fractal_to_pivots(
+            self.pivots,
+            f,
+            self.merged,
+            min_merged_gap=self.min_merged_gap,
+            min_raw_gap=self.min_raw_gap,
+        )
+        if action == "none":
             return
-        last = self.pivots[-1]
-        if f.kind == last.kind:
-            # Extend to a more extreme same-side fractal.
-            if (f.kind == "top" and f.high >= last.high) or (f.kind == "bottom" and f.low <= last.low):
-                self.pivots[-1] = f
-                self._bump_version()
-                if self.strokes:
-                    self.strokes[-1] = self._make_stroke(self.pivots[-2], f, len(self.strokes) - 1)
+        self._bump_version()
+        if action == "init":
             return
-        # Opposite-side fractal: check strict spacing, price validity, and
-        # Lesson 77 strict extreme across the merged span.
-        if f.merged_index - last.merged_index < self.min_merged_gap:
-            return
-        if last.kind == "bottom" and f.kind == "top" and f.high > last.high and f.low > last.low:
-            span_max = max(
-                self.merged[i].high
-                for i in range(last.merged_index, f.merged_index + 1)
+        if action == "append":
+            self.strokes.append(
+                self._make_stroke(self.pivots[-2], self.pivots[-1], len(self.strokes))
             )
-            if self.merged[f.merged_index].high < span_max:
-                return
-            self.pivots.append(f)
-            self._bump_version()
-            self.strokes.append(self._make_stroke(last, f, len(self.strokes)))
-        elif last.kind == "top" and f.kind == "bottom" and f.low < last.low and f.high < last.high:
-            span_min = min(
-                self.merged[i].low
-                for i in range(last.merged_index, f.merged_index + 1)
-            )
-            if self.merged[f.merged_index].low > span_min:
-                return
-            self.pivots.append(f)
-            self._bump_version()
-            self.strokes.append(self._make_stroke(last, f, len(self.strokes)))
+        elif action == "replace_last":
+            if self.strokes:
+                self.strokes[-1] = self._make_stroke(
+                    self.pivots[-2], self.pivots[-1], len(self.strokes) - 1
+                )
+        elif action == "snap_prev":
+            if len(self.strokes) >= 2:
+                self.strokes[-2] = self._make_stroke(
+                    self.pivots[-3], self.pivots[-2], len(self.strokes) - 2
+                )
+            if self.strokes:
+                self.strokes[-1] = self._make_stroke(
+                    self.pivots[-2], self.pivots[-1], len(self.strokes) - 1
+                )
+        elif action == "pop_extend_prev":
+            if self.strokes:
+                self.strokes.pop()
+            if self.strokes and len(self.pivots) >= 2:
+                self.strokes[-1] = self._make_stroke(
+                    self.pivots[-2], self.pivots[-1], len(self.strokes) - 1
+                )
 
     def _make_stroke(self, p0: Fractal, p1: Fractal, index: int) -> Stroke:
         direction = "up" if p0.kind == "bottom" else "down"
@@ -872,22 +883,7 @@ def _chan_analysis_from_parts(
             price_vs_zs = "inside_zs"
 
     latest_signal = signals[-1] if signals else None
-
-    # Determine structural trend state.
-    trend_state = "zhongshu_chop"
-    if latest_signal is not None and latest_signal.signal_type == "sell_3" and price_vs_zs == "below_zd":
-        trend_state = "downtrend"
-    elif latest_signal is not None and latest_signal.signal_type == "buy_3" and price_vs_zs == "above_zg":
-        trend_state = "uptrend"
-    elif price_vs_zs == "above_zg":
-        trend_state = "uptrend"
-    elif price_vs_zs == "below_zd":
-        trend_state = "downtrend"
-    elif active_zs is None and len(strokes) >= 2:
-        if strokes[-1].end_price > strokes[0].start_price and strokes[-1].direction == "up":
-            trend_state = "uptrend"
-        elif strokes[-1].end_price < strokes[0].start_price and strokes[-1].direction == "down":
-            trend_state = "downtrend"
+    trend_state = _derive_trend_state(strokes, zhongshus, signals, price_vs_zs, latest_close)
 
     return ChanTimeframeAnalysis(
         timeframe=timeframe,  # type: ignore[arg-type]
@@ -953,9 +949,11 @@ def _build_incremental_bundles(
     # Pure-function op caches keyed by (structure version, tolerance); the signal
     # caches additionally key by allow_reclaim_buy2.
     daily_zs: dict[tuple[int, float], list[Zhongshu]] = {}
+    daily_exp_zs: dict[tuple[int, float], tuple[list[Zhongshu], dict[int, int]]] = {}
     daily_divs: dict[tuple[int, float], list[DivergenceSignal]] = {}
     daily_sigs: dict[tuple[int, float, bool], list[ChanSignal]] = {}
     weekly_zs: dict[tuple[int, float], list[Zhongshu]] = {}
+    weekly_exp_zs: dict[tuple[int, float], tuple[list[Zhongshu], dict[int, int]]] = {}
     weekly_divs: dict[tuple[int, float], list[DivergenceSignal]] = {}
     weekly_sigs: dict[tuple[int, float, bool], list[ChanSignal]] = {}
 
@@ -968,6 +966,7 @@ def _build_incremental_bundles(
         version: int,
         macd_arr: np.ndarray,
         zs_c: dict[tuple[int, float], list[Zhongshu]],
+        exp_c: dict[tuple[int, float], tuple[list[Zhongshu], dict[int, int]]],
         divs_c: dict[tuple[int, float], list[DivergenceSignal]],
         sig_c: dict[tuple[int, float, bool], list[ChanSignal]],
         tol: float,
@@ -979,30 +978,36 @@ def _build_incremental_bundles(
             zs_c[key] = detect_zhongshus(
                 strokes, overlap_tolerance_pct=tol, merge_overlapping=False, max_extension_strokes=9
             )
+            exp_c[key] = expand_l2_zhongshus(zs_c[key])
         if key not in divs_c:
-            divs_c[key] = detect_divergences(strokes, zs_c[key])
+            divs_c[key] = detect_divergences(strokes, zs_c[key], overlap_tolerance_pct=tol)
         if tol > 0:
             strict_key = (version, 0.0)
             if strict_key not in zs_c:
                 zs_c[strict_key] = detect_zhongshus(
                     strokes, overlap_tolerance_pct=0.0, merge_overlapping=False, max_extension_strokes=9
                 )
+                exp_c[strict_key] = expand_l2_zhongshus(zs_c[strict_key])
             if strict_key not in divs_c:
-                divs_c[strict_key] = detect_divergences(strokes, zs_c[strict_key])
+                divs_c[strict_key] = detect_divergences(
+                    strokes, zs_c[strict_key], overlap_tolerance_pct=0.0
+                )
             divergences = _combine_divergences(divs_c[key], divs_c[strict_key])
         else:
             divergences = divs_c[key]
+        display_zss, zs_idx_map = exp_c[key]
         sig_key = (version, tol, allow_reclaim_buy2)
         if sig_key not in sig_c:
-            sig_c[sig_key] = classify_chan_signals(
+            raw_sigs = classify_chan_signals(
                 strokes,
                 zs_c[key],
                 divergences,
                 overlap_tolerance_pct=tol,
                 allow_reclaim_buy2=allow_reclaim_buy2,
             )
+            sig_c[sig_key] = _remap_signal_zhongshu_indices(raw_sigs, zs_idx_map)
         return _chan_analysis_from_parts(
-            timeframe, df, merged_count, fractals, strokes, zs_c[key], divergences, sig_c[sig_key], developing
+            timeframe, df, merged_count, fractals, strokes, display_zss, divergences, sig_c[sig_key], developing
         )
 
     bundles: dict[tuple[int, float, bool], SnapshotBundle] = {}
@@ -1062,13 +1067,13 @@ def _build_incremental_bundles(
             else:
                 weekly_chan = _chan_for(
                     "1Week", w_df, w_merged, w_fractals, w_strokes, w_version,
-                    weekly_macd_arr, weekly_zs, weekly_divs, weekly_sigs, tol,
+                    weekly_macd_arr, weekly_zs, weekly_exp_zs, weekly_divs, weekly_sigs, tol,
                     allow_reclaim_buy2, w_developing,
                 )
                 w_snap = weekly_snap
             daily_chan = _chan_for(
                 "1Day", daily_prefix, daily_merged, daily_fractals, daily_strokes, daily_version,
-                daily_macd_arr, daily_zs, daily_divs, daily_sigs, tol,
+                daily_macd_arr, daily_zs, daily_exp_zs, daily_divs, daily_sigs, tol,
                 allow_reclaim_buy2, daily_developing,
             )
             nesting = evaluate_interval_nesting(weekly_chan, daily_chan, w_snap, daily_snap)

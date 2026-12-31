@@ -160,55 +160,172 @@ def _stroke_macd_metrics(
     return round(float(np.sum(neg)), 6), round(float(np.max(neg)), 6)
 
 
+def _bar_to_fractal(bar: MergedBar, kind: Literal["top", "bottom"]) -> Fractal:
+    """Build a Fractal representing an interior extreme merged bar."""
+    price = bar.high if kind == "top" else bar.low
+    return Fractal(
+        kind=kind,
+        merged_index=bar.merged_index,
+        raw_index=bar.raw_index,
+        timestamp=bar.timestamp,
+        price=round(price, 4),
+        high=round(bar.high, 4),
+        low=round(bar.low, 4),
+    )
+
+
+def _is_valid_opposite_stroke(
+    start: Fractal,
+    end: Fractal,
+    merged_bars: list[MergedBar] | None,
+    min_merged_gap: int,
+    min_raw_gap: int,
+) -> bool:
+    """Check Lesson 77 New-Stroke validity from `start` to opposite-kind `end`."""
+    if end.merged_index - start.merged_index < min_merged_gap:
+        return False
+    if merged_bars is not None and end.raw_index - start.raw_index < min_raw_gap:
+        return False
+
+    if start.kind == "bottom" and end.kind == "top":
+        if not (end.high > start.high and end.low > start.low):
+            return False
+        if merged_bars is not None:
+            span_max = max(
+                merged_bars[i].high
+                for i in range(start.merged_index, end.merged_index + 1)
+            )
+            if merged_bars[end.merged_index].high < span_max:
+                return False
+        return True
+
+    if start.kind == "top" and end.kind == "bottom":
+        if not (end.low < start.low and end.high < start.high):
+            return False
+        if merged_bars is not None:
+            span_min = min(
+                merged_bars[i].low
+                for i in range(start.merged_index, end.merged_index + 1)
+            )
+            if merged_bars[end.merged_index].low > span_min:
+                return False
+        return True
+
+    return False
+
+
+def _apply_fractal_to_pivots(
+    pivots: list[Fractal],
+    f: Fractal,
+    merged_bars: list[MergedBar] | None,
+    min_merged_gap: int = 3,
+    min_raw_gap: int = 3,
+) -> Literal["none", "init", "append", "replace_last", "snap_prev", "pop_extend_prev"]:
+    """Apply one fractal to `pivots` in-place under Lesson 77 New-Stroke rules.
+
+    Shared verbatim by `build_strokes` and `_ChanStructureTracker._apply_fractal`
+    so batch and incremental backtest structures are guaranteed bit-identical.
+
+    Stateless start-pivot guard: when extending `pivots[-1]` to a more extreme
+    same-side fractal `f`, scans `merged_bars` strictly between `pivots[-2]` and
+    `f` for an interior bar that broke `pivots[-2]`. If found (and safe against
+    `pivots[-3]`), either snaps `(pivots[-2]=extreme, pivots[-1]=f)` when
+    `extreme -> f` forms a valid stroke, or pops `pivots[-1]` and extends
+    `pivots[-2]` to `extreme` so the next stroke measures cleanly from it.
+    """
+    if not pivots:
+        pivots.append(f)
+        return "init"
+
+    last = pivots[-1]
+    if f.kind == last.kind:
+        extends = (f.kind == "top" and f.high >= last.high) or (
+            f.kind == "bottom" and f.low <= last.low
+        )
+        if not extends:
+            return "none"
+
+        if merged_bars is not None and len(pivots) >= 2:
+            prev = pivots[-2]
+            lo_idx = prev.merged_index + 1
+            hi_idx = f.merged_index
+            if lo_idx < hi_idx:
+                if prev.kind == "bottom":
+                    best_i = min(range(lo_idx, hi_idx), key=lambda i: merged_bars[i].low)
+                    broke_prev = merged_bars[best_i].low < merged_bars[prev.merged_index].low
+                else:
+                    best_i = max(range(lo_idx, hi_idx), key=lambda i: merged_bars[i].high)
+                    broke_prev = merged_bars[best_i].high > merged_bars[prev.merged_index].high
+
+                if broke_prev:
+                    # Verify snapping prev -> best_i won't violate pivots[-3]'s extreme.
+                    prev3_ok = True
+                    if len(pivots) >= 3:
+                        p3 = pivots[-3]
+                        if p3.kind == "top":
+                            span_max = max(
+                                merged_bars[i].high
+                                for i in range(p3.merged_index, best_i + 1)
+                            )
+                            prev3_ok = merged_bars[p3.merged_index].high >= span_max
+                        else:
+                            span_min = min(
+                                merged_bars[i].low
+                                for i in range(p3.merged_index, best_i + 1)
+                            )
+                            prev3_ok = merged_bars[p3.merged_index].low <= span_min
+
+                    if prev3_ok:
+                        cand_prev = _bar_to_fractal(merged_bars[best_i], prev.kind)
+                        if _is_valid_opposite_stroke(
+                            cand_prev, f, merged_bars, min_merged_gap, min_raw_gap
+                        ):
+                            pivots[-2] = cand_prev
+                            pivots[-1] = f
+                            return "snap_prev"
+                        # Too close to form cand_prev -> f yet: drop stale `last`
+                        # and extend `prev` to the true interior extreme.
+                        pivots[-2] = cand_prev
+                        pivots.pop()
+                        return "pop_extend_prev"
+
+        pivots[-1] = f
+        return "replace_last"
+
+    if _is_valid_opposite_stroke(last, f, merged_bars, min_merged_gap, min_raw_gap):
+        pivots.append(f)
+        return "append"
+
+    return "none"
+
+
 def build_strokes(
     fractals: list[Fractal],
     macd_hist: np.ndarray,
     min_merged_gap: int = 3,
     merged_bars: list[MergedBar] | None = None,
+    min_raw_gap: int = 3,
 ) -> list[Stroke]:
     """Construct alternating Chan Theory strokes (新笔, Lesson 77) from fractals.
 
-    Uses the Lesson 77 New-Stroke spacing (`min_merged_gap=3`, i.e. at least 4
-    merged bars from start pivot to end pivot) paired with the strict extreme
-    rule when `merged_bars` is provided: a down-stroke cannot end at a bottom
-    fractal if an intermediate merged bar between the start top and candidate
-    bottom traded strictly lower (and symmetrically for an up-stroke).
+    Uses Lesson 77 New-Stroke spacing (`min_merged_gap=3` non-sharing merged
+    bars AND `min_raw_gap=3`, i.e. ≥4 bars inclusive from start extreme to end
+    extreme so top/bottom 3-bar fractals never share bars) paired with
+    stateless start- and end-pivot span-extreme enforcement when `merged_bars`
+    is provided.
     """
     if len(fractals) < 2:
         return []
 
-    pivots: list[Fractal] = [fractals[0]]
-
-    for f in fractals[1:]:
-        last = pivots[-1]
-        if f.kind == last.kind:
-            # Extend to a more extreme same-side fractal
-            if (f.kind == "top" and f.high >= last.high) or (f.kind == "bottom" and f.low <= last.low):
-                pivots[-1] = f
-            continue
-
-        # Opposite-side fractal: check strict spacing & price validity
-        if f.merged_index - last.merged_index < min_merged_gap:
-            continue
-
-        if last.kind == "bottom" and f.kind == "top" and f.high > last.high and f.low > last.low:
-            if merged_bars is not None:
-                span_max = max(
-                    merged_bars[i].high
-                    for i in range(last.merged_index, f.merged_index + 1)
-                )
-                if merged_bars[f.merged_index].high < span_max:
-                    continue
-            pivots.append(f)
-        elif last.kind == "top" and f.kind == "bottom" and f.low < last.low and f.high < last.high:
-            if merged_bars is not None:
-                span_min = min(
-                    merged_bars[i].low
-                    for i in range(last.merged_index, f.merged_index + 1)
-                )
-                if merged_bars[f.merged_index].low > span_min:
-                    continue
-            pivots.append(f)
+    pivots: list[Fractal] = []
+    for f in fractals:
+        _apply_fractal_to_pivots(
+            pivots,
+            f,
+            merged_bars,
+            min_merged_gap=min_merged_gap,
+            min_raw_gap=min_raw_gap,
+        )
 
     strokes: list[Stroke] = []
     for idx in range(len(pivots) - 1):
@@ -259,15 +376,40 @@ def compute_developing_stroke(
     if last_stroke.end_raw_index >= last_idx:
         return None
 
-    direction: Literal["up", "down"] = "down" if last_stroke.direction == "up" else "up"
-    start_raw = last_stroke.end_raw_index
-    bars_since_pivot = last_idx - start_raw
-
     end_ts_obj = df.index[last_idx]
     end_timestamp = (
         end_ts_obj.isoformat() if hasattr(end_ts_obj, "isoformat") else str(end_ts_obj)
     )
     end_price = round(float(df["close"].iloc[last_idx]), 4)
+
+    # If the latest close pushed past the last confirmed pivot, the last stroke
+    # is still extending in the same direction rather than reversing.
+    still_extending = (
+        (last_stroke.direction == "down" and end_price < last_stroke.end_price)
+        or (last_stroke.direction == "up" and end_price > last_stroke.end_price)
+    )
+    if still_extending:
+        direction: Literal["up", "down"] = last_stroke.direction
+        start_raw = last_stroke.start_raw_index
+        start_ts = last_stroke.start_timestamp
+        start_price = last_stroke.start_price
+        bars_since_pivot = last_idx - last_stroke.end_raw_index
+        prev_same = (
+            strokes[-3]
+            if len(strokes) >= 3 and strokes[-3].direction == direction
+            else None
+        )
+    else:
+        direction = "down" if last_stroke.direction == "up" else "up"
+        start_raw = last_stroke.end_raw_index
+        start_ts = last_stroke.end_timestamp
+        start_price = last_stroke.end_price
+        bars_since_pivot = last_idx - start_raw
+        prev_same = (
+            strokes[-2]
+            if len(strokes) >= 2 and strokes[-2].direction == direction
+            else None
+        )
 
     area, peak = _stroke_macd_metrics(macd_hist, start_raw, last_idx, direction)
 
@@ -277,18 +419,13 @@ def compute_developing_stroke(
     peak_ratio: float | None = None
     ref_idx: int | None = None
 
-    prev_same = (
-        strokes[-2]
-        if len(strokes) >= 2 and strokes[-2].direction == direction
-        else None
-    )
     if prev_same is not None and prev_same.macd_area > 0 and area > 0:
         ref_idx = prev_same.index
         area_ratio = round(area / prev_same.macd_area, 4)
         peak_ratio = (
             round(peak / prev_same.macd_peak, 4) if prev_same.macd_peak > 0 else 1.0
         )
-        tail_slice = df.iloc[start_raw + 1 :]
+        tail_slice = df.iloc[last_stroke.end_raw_index + 1 :]
         if (
             direction == "up"
             and float(tail_slice["high"].max()) > prev_same.high
@@ -304,11 +441,11 @@ def compute_developing_stroke(
 
     return DevelopingStroke(
         direction=direction,
-        start_timestamp=last_stroke.end_timestamp,
+        start_timestamp=start_ts,
         end_timestamp=end_timestamp,
         start_raw_index=start_raw,
         end_raw_index=last_idx,
-        start_price=last_stroke.end_price,
+        start_price=start_price,
         end_price=end_price,
         bars_since_pivot=bars_since_pivot,
         macd_area=area,
@@ -518,10 +655,177 @@ def detect_zhongshus(
     return zhongshus
 
 
+def _resolve_zhongshu_exit(
+    strokes: list[Stroke],
+    zs: Zhongshu,
+    overlap_tolerance_pct: float = 0.0,
+) -> tuple[int, int | None] | None:
+    """Resolve the (leave_idx, retest_idx) stroke indices for a Zhongshu.
+
+    Normally `end_stroke_index + 1` is the leaving stroke and `+ 2` is the
+    retest. When `strokes[end_stroke_index]` itself already broke out of
+    `[ZD, ZG]` and `end_stroke_index + 1` failed to re-enter, that pair IS
+    the leaving/retest pair (Lesson 20/21). Returns `None` if no leaving
+    stroke exists yet, or `(leave_idx, None)` if the retest stroke has not
+    formed yet.
+    """
+    end_idx = zs.end_stroke_index
+    n = len(strokes)
+    if end_idx + 1 >= n:
+        return None
+
+    zg_support, zd_resistance = _fuzzy_bounds(zs.zg, zs.zd, overlap_tolerance_pct)
+    s_end = strokes[end_idx]
+    s_after = strokes[end_idx + 1]
+    end_already_left_above = (
+        s_end.direction == "up"
+        and s_end.high > zs.zg
+        and s_after.direction == "down"
+        and (s_after.low >= zg_support if overlap_tolerance_pct > 0 else s_after.low > zs.zg)
+    )
+    end_already_left_below = (
+        s_end.direction == "down"
+        and s_end.low < zs.zd
+        and s_after.direction == "up"
+        and (s_after.high <= zd_resistance if overlap_tolerance_pct > 0 else s_after.high < zs.zd)
+    )
+
+    if end_already_left_above or end_already_left_below:
+        return end_idx, end_idx + 1
+
+    leave_idx = end_idx + 1
+    retest_idx = end_idx + 2 if end_idx + 2 < n else None
+    return leave_idx, retest_idx
+
+
+def expand_l2_zhongshus(
+    zhongshus: list[Zhongshu],
+) -> tuple[list[Zhongshu], dict[int, int]]:
+    """Pairwise Lesson 20 Zhongshu Expansion (中枢扩展) for consecutive Level-1 boxes.
+
+    When two consecutive Level-1 Zhongshus have strictly overlapping outer
+    fluctuation envelopes (`curr.dd < prev.gg` and `curr.gg > prev.dd`), they
+    expand into a single Level-2 Zhongshu (`level=2, upgraded=True`) with:
+      - `zd = max(prev.dd, curr.dd)`
+      - `zg = min(prev.gg, curr.gg)`  (strictly `zg > zd`)
+      - `dd = min(prev.dd, curr.dd)`
+      - `gg = max(prev.gg, curr.gg)`
+
+    Pairwise same-level L1 only: an already-upgraded `[L2]` box is never
+    chained with a following `[L1]` box, preventing runaway chart collapse.
+    Returns `(merged_zhongshus, old_index_to_new_index)`.
+    """
+    if not zhongshus:
+        return [], {}
+
+    merged: list[Zhongshu] = []
+    # Track which original indices map into each slot of `merged`.
+    slot_sources: list[list[int]] = []
+
+    for zs in zhongshus:
+        if merged:
+            prev = merged[-1]
+            if (
+                prev.level == 1
+                and zs.level == 1
+                and zs.dd < prev.gg
+                and zs.gg > prev.dd
+            ):
+                zd_l2 = round(max(prev.dd, zs.dd), 4)
+                zg_l2 = round(min(prev.gg, zs.gg), 4)
+                if zg_l2 > zd_l2:
+                    merged[-1] = Zhongshu(
+                        index=prev.index,
+                        start_timestamp=prev.start_timestamp,
+                        end_timestamp=zs.end_timestamp,
+                        start_stroke_index=prev.start_stroke_index,
+                        end_stroke_index=zs.end_stroke_index,
+                        zg=zg_l2,
+                        zd=zd_l2,
+                        gg=round(max(prev.gg, zs.gg), 4),
+                        dd=round(min(prev.dd, zs.dd), 4),
+                        stroke_count=zs.end_stroke_index - prev.start_stroke_index + 1,
+                        level=2,
+                        upgraded=True,
+                    )
+                    slot_sources[-1].append(zs.index)
+                    continue
+        merged.append(zs)
+        slot_sources.append([zs.index])
+
+    reindexed: list[Zhongshu] = []
+    index_map: dict[int, int] = {}
+    for new_idx, (zs, sources) in enumerate(zip(merged, slot_sources)):
+        reindexed.append(zs.model_copy(update={"index": new_idx}))
+        for old_idx in sources:
+            index_map[old_idx] = new_idx
+    return reindexed, index_map
+
+
+def _remap_signal_zhongshu_indices(
+    signals: list[ChanSignal],
+    index_map: dict[int, int],
+) -> list[ChanSignal]:
+    """Remap `signal.zhongshu_index` after pairwise L1->L2 expansion."""
+    if not index_map or not signals:
+        return signals
+    remapped: list[ChanSignal] = []
+    for sig in signals:
+        if sig.zhongshu_index is not None and sig.zhongshu_index in index_map:
+            new_idx = index_map[sig.zhongshu_index]
+            if new_idx != sig.zhongshu_index:
+                remapped.append(sig.model_copy(update={"zhongshu_index": new_idx}))
+                continue
+        remapped.append(sig)
+    return remapped
+
+
+def _derive_trend_state(
+    strokes: list[Stroke],
+    zhongshus: list[Zhongshu],
+    signals: list[ChanSignal],
+    price_vs_zs: str,
+    latest_close: float,
+) -> Literal["uptrend", "zhongshu_chop", "downtrend"]:
+    """Classify structural trend state under Lesson 17/29 (shared by live & backtest).
+
+    Downside-safe Lesson 17/29 refinement: a shallow dip below `ZD` that stays
+    inside `[DD, ZD]` with no `sell_3` on `active_zs` and no descending
+    non-overlapping box pair remains `zhongshu_chop` (consolidation testing
+    support) rather than flipping immediately to `downtrend`. Upside `above_zg`
+    continues to read `uptrend` to preserve bull-trend participation.
+    """
+    active_zs = zhongshus[-1] if zhongshus else None
+    if active_zs is not None:
+        if price_vs_zs == "above_zg":
+            return "uptrend"
+        if price_vs_zs == "below_zd":
+            has_active_sell3 = any(
+                s.signal_type == "sell_3" and s.zhongshu_index == active_zs.index
+                for s in signals
+            )
+            broke_outer_floor = latest_close < active_zs.dd
+            descending_boxes = (
+                len(zhongshus) >= 2 and zhongshus[-1].gg < zhongshus[-2].dd
+            )
+            if has_active_sell3 or broke_outer_floor or descending_boxes:
+                return "downtrend"
+            return "zhongshu_chop"
+        return "zhongshu_chop"
+
+    if len(strokes) >= 2:
+        if strokes[-1].end_price > strokes[0].start_price and strokes[-1].direction == "up":
+            return "uptrend"
+        if strokes[-1].end_price < strokes[0].start_price and strokes[-1].direction == "down":
+            return "downtrend"
+    return "zhongshu_chop"
+
+
 def detect_divergences(
     strokes: list[Stroke],
     zhongshus: list[Zhongshu],
     area_threshold: float = 0.95,
+    overlap_tolerance_pct: float = 0.0,
 ) -> list[DivergenceSignal]:
     """Detect Top/Bottom Divergence (顶/底背驰) by comparing entering vs leaving MACD area & peak.
 
@@ -538,7 +842,8 @@ def detect_divergences(
 
     for zs in zhongshus:
         enter_idx = zs.start_stroke_index - 1
-        leave_idx = zs.end_stroke_index + 1
+        exit_pair = _resolve_zhongshu_exit(strokes, zs, overlap_tolerance_pct=overlap_tolerance_pct)
+        leave_idx = exit_pair[0] if exit_pair is not None else zs.end_stroke_index + 1
 
         # 1. Consolidation Divergence (盘整背驰) inside extended Zhongshus (stroke_count >= 5)
         if zs.stroke_count >= 5 and enter_idx >= 0:
@@ -828,35 +1133,10 @@ def classify_chan_signals(
         zg_support, zd_resistance = _fuzzy_bounds(zs.zg, zs.zd, overlap_tolerance_pct)
 
         # Normally the leaving stroke is `end_stroke_index + 1` and retest is `+ 2`.
-        # If the final stroke of the Zhongshu itself already broke out of [ZD, ZG] and
-        # `end_stroke_index + 1` failed to re-enter, that pair IS the leaving/retest pair.
-        end_idx = zs.end_stroke_index
-        if end_idx + 1 >= len(strokes):
+        exit_pair = _resolve_zhongshu_exit(strokes, zs, overlap_tolerance_pct=overlap_tolerance_pct)
+        if exit_pair is None or exit_pair[1] is None:
             continue
-
-        s_end = strokes[end_idx]
-        s_after = strokes[end_idx + 1]
-        end_already_left_above = (
-            s_end.direction == "up"
-            and s_end.high > zs.zg
-            and s_after.direction == "down"
-            and (s_after.low >= zg_support if overlap_tolerance_pct > 0 else s_after.low > zs.zg)
-        )
-        end_already_left_below = (
-            s_end.direction == "down"
-            and s_end.low < zs.zd
-            and s_after.direction == "up"
-            and (s_after.high <= zd_resistance if overlap_tolerance_pct > 0 else s_after.high < zs.zd)
-        )
-
-        if end_already_left_above or end_already_left_below:
-            leave_idx = end_idx
-            retest_idx = end_idx + 1
-        else:
-            leave_idx = end_idx + 1
-            retest_idx = end_idx + 2
-            if retest_idx >= len(strokes):
-                continue
+        leave_idx, retest_idx = exit_pair
 
         leaving = strokes[leave_idx]
         retest = strokes[retest_idx]
@@ -941,9 +1221,9 @@ def classify_chan_signals(
                         )
                     break
 
-    # 3. Consecutive-Zhongshu [DD, GG] envelope-overlap Expansion (Lesson 20)
+    # 3. Consecutive-Zhongshu [DD, GG] strict envelope-overlap Expansion (Lesson 20)
     for prev_zs, curr_zs in zip(zhongshus, zhongshus[1:]):
-        if curr_zs.dd <= prev_zs.gg and curr_zs.gg >= prev_zs.dd:
+        if curr_zs.dd < prev_zs.gg and curr_zs.gg > prev_zs.dd:
             key = ("zhongshu_expansion", curr_zs.end_stroke_index)
             if key not in emitted_signals:
                 emitted_signals.add(key)
@@ -992,13 +1272,18 @@ def analyze_chan_structure(
     merged = merge_klines(df)
     fractals = detect_fractals(merged)
     strokes = build_strokes(fractals, macd_hist, merged_bars=merged)
-    zhongshus = detect_zhongshus(
+    l1_zhongshus = detect_zhongshus(
         strokes,
         overlap_tolerance_pct=overlap_tolerance_pct,
         merge_overlapping=merge_overlapping_zhongshus,
         max_extension_strokes=max_extension_strokes,
     )
-    divergences = detect_divergences(strokes, zhongshus, area_threshold=divergence_area_threshold)
+    divergences = detect_divergences(
+        strokes,
+        l1_zhongshus,
+        area_threshold=divergence_area_threshold,
+        overlap_tolerance_pct=overlap_tolerance_pct,
+    )
     if overlap_tolerance_pct > 0 or merge_overlapping_zhongshus:
         strict_zss = detect_zhongshus(
             strokes,
@@ -1008,7 +1293,12 @@ def analyze_chan_structure(
         )
         all_divs = [
             *divergences,
-            *detect_divergences(strokes, strict_zss, area_threshold=divergence_area_threshold),
+            *detect_divergences(
+                strokes,
+                strict_zss,
+                area_threshold=divergence_area_threshold,
+                overlap_tolerance_pct=0.0,
+            ),
         ]
         combined: dict[tuple[str, int], DivergenceSignal] = {}
         for d in all_divs:
@@ -1021,13 +1311,15 @@ def analyze_chan_structure(
             ):
                 combined[key] = d
         divergences = sorted(combined.values(), key=lambda d: d.leaving_stroke_index)
-    signals = classify_chan_signals(
+    l1_signals = classify_chan_signals(
         strokes,
-        zhongshus,
+        l1_zhongshus,
         divergences,
         overlap_tolerance_pct=overlap_tolerance_pct,
         allow_reclaim_buy2=allow_reclaim_buy2,
     )
+    zhongshus, zs_index_map = expand_l2_zhongshus(l1_zhongshus)
+    signals = _remap_signal_zhongshu_indices(l1_signals, zs_index_map)
     developing_stroke = compute_developing_stroke(df, strokes, macd_hist)
 
     active_zs = zhongshus[-1] if zhongshus else None
@@ -1043,22 +1335,7 @@ def analyze_chan_structure(
             price_vs_zs = "inside_zs"
 
     latest_signal = signals[-1] if signals else None
-
-    # Determine structural trend state
-    trend_state = "zhongshu_chop"
-    if latest_signal is not None and latest_signal.signal_type == "sell_3" and price_vs_zs == "below_zd":
-        trend_state = "downtrend"
-    elif latest_signal is not None and latest_signal.signal_type == "buy_3" and price_vs_zs == "above_zg":
-        trend_state = "uptrend"
-    elif price_vs_zs == "above_zg":
-        trend_state = "uptrend"
-    elif price_vs_zs == "below_zd":
-        trend_state = "downtrend"
-    elif active_zs is None and len(strokes) >= 2:
-        if strokes[-1].end_price > strokes[0].start_price and strokes[-1].direction == "up":
-            trend_state = "uptrend"
-        elif strokes[-1].end_price < strokes[0].start_price and strokes[-1].direction == "down":
-            trend_state = "downtrend"
+    trend_state = _derive_trend_state(strokes, zhongshus, signals, price_vs_zs, latest_close)
 
     return ChanTimeframeAnalysis(
         timeframe=timeframe,
@@ -1124,7 +1401,10 @@ def evaluate_interval_nesting(
                 daily_chan.latest_stroke is not None
                 and daily_chan.latest_stroke.direction == "up"
                 and daily_chan.latest_stroke.high < w_zd
-                and daily_chan.trend_state == "downtrend"
+                and (
+                    daily_chan.price_vs_zhongshu == "below_zd"
+                    or daily_chan.trend_state == "downtrend"
+                )
             ):
                 # Daily rebound that failed to reclaim Weekly ZD.
                 daily_retest_failed = True
@@ -1136,7 +1416,10 @@ def evaluate_interval_nesting(
                     and retest_up.high < w_zd
                     and roll_down.direction == "down"
                     and roll_down.low < retest_up.start_price
-                    and daily_chan.trend_state == "downtrend"
+                    and (
+                        daily_chan.price_vs_zhongshu == "below_zd"
+                        or daily_chan.trend_state == "downtrend"
+                    )
                 ):
                     # Daily rebound failed below Weekly ZD and rolled over to a lower low.
                     daily_retest_failed = True

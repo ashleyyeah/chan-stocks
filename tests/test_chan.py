@@ -839,3 +839,134 @@ def test_classify_chan_signals_reclaim_buy2_on_v_bottom() -> None:
     assert len(buy2_dedup) == 1
     assert buy2_dedup[0].stroke_index == 6
     assert "Higher-Low Pullback" in buy2_dedup[0].label
+
+
+def test_lesson_77_raw_gap_and_start_pivot_snap() -> None:
+    """Lesson 77 New-Stroke: requires non-sharing 4-bar fractals (gap >= 3) AND
+    statelessly snaps pivots[-2] when an interior bar broke the start pivot."""
+    import numpy as np
+    from chan_stocks.chan.engine import MergedBar
+
+    macd = np.zeros(20)
+
+    # 1. Explicit min_raw_gap check: merged_gap == 3 with raw_gap == 3 passes default
+    # New-Stroke (4 bars inclusive), while tighter min_raw_gap=4 rejects it.
+    tight_bars = [
+        MergedBar(merged_index=0, raw_index=0, timestamp="2026-01-01", high=105.0, low=100.0),
+        MergedBar(merged_index=1, raw_index=1, timestamp="2026-01-02", high=110.0, low=104.0),
+        MergedBar(merged_index=2, raw_index=2, timestamp="2026-01-03", high=115.0, low=108.0),
+        MergedBar(merged_index=3, raw_index=3, timestamp="2026-01-04", high=120.0, low=112.0),
+    ]
+    b0 = Fractal(kind="bottom", merged_index=0, raw_index=0, timestamp="2026-01-01", price=100.0, high=105.0, low=100.0)
+    t3 = Fractal(kind="top", merged_index=3, raw_index=3, timestamp="2026-01-04", price=120.0, high=120.0, low=112.0)
+    assert len(build_strokes([b0, t3], macd, merged_bars=tight_bars)) == 1
+    assert build_strokes([b0, t3], macd, merged_bars=tight_bars, min_raw_gap=4) == []
+
+    # 2. Stateless start-pivot snap on extension:
+    # B(0, low=100) -> T1(4, high=120) -> b'(6, low=95, gap=2 too close) -> T2(10, high=130).
+    # T2 extends T1, interior b'(6, low=95) broke B(0, low=100) and has gap=4 to T2 ->
+    # stroke snaps to b'(6, 95) -> T2(10, 130)!
+    snap_bars = [
+        MergedBar(merged_index=0, raw_index=0, timestamp="2026-01-01", high=105.0, low=100.0),
+        MergedBar(merged_index=1, raw_index=1, timestamp="2026-01-02", high=108.0, low=102.0),
+        MergedBar(merged_index=2, raw_index=2, timestamp="2026-01-03", high=112.0, low=106.0),
+        MergedBar(merged_index=3, raw_index=3, timestamp="2026-01-04", high=116.0, low=110.0),
+        MergedBar(merged_index=4, raw_index=4, timestamp="2026-01-05", high=120.0, low=114.0),
+        MergedBar(merged_index=5, raw_index=5, timestamp="2026-01-06", high=110.0, low=101.0),
+        MergedBar(merged_index=6, raw_index=6, timestamp="2026-01-07", high=102.0, low=95.0),
+        MergedBar(merged_index=7, raw_index=7, timestamp="2026-01-08", high=109.0, low=99.0),
+        MergedBar(merged_index=8, raw_index=8, timestamp="2026-01-09", high=118.0, low=108.0),
+        MergedBar(merged_index=9, raw_index=9, timestamp="2026-01-10", high=124.0, low=115.0),
+        MergedBar(merged_index=10, raw_index=10, timestamp="2026-01-11", high=130.0, low=121.0),
+    ]
+    fb0 = Fractal(kind="bottom", merged_index=0, raw_index=0, timestamp="2026-01-01", price=100.0, high=105.0, low=100.0)
+    ft4 = Fractal(kind="top", merged_index=4, raw_index=4, timestamp="2026-01-05", price=120.0, high=120.0, low=114.0)
+    fb6 = Fractal(kind="bottom", merged_index=6, raw_index=6, timestamp="2026-01-07", price=95.0, high=102.0, low=95.0)
+    ft10 = Fractal(kind="top", merged_index=10, raw_index=10, timestamp="2026-01-11", price=130.0, high=130.0, low=121.0)
+    strokes = build_strokes([fb0, ft4, fb6, ft10], macd, merged_bars=snap_bars)
+    assert len(strokes) == 1
+    assert strokes[0].start_timestamp == "2026-01-07"
+    assert strokes[0].start_price == 95.0
+    assert strokes[0].end_timestamp == "2026-01-11"
+    assert strokes[0].end_price == 130.0
+
+
+def test_lesson_20_expand_l2_zhongshus_pairwise_and_strict() -> None:
+    """Lesson 20: strictly overlapping consecutive L1 boxes merge pairwise into
+    one [L2] box; 1-price touches do not merge, and L2 never chains with L1."""
+    from chan_stocks.chan.engine import expand_l2_zhongshus
+
+    zs1 = Zhongshu(
+        index=0, start_timestamp="2024-03-29", end_timestamp="2024-08-09",
+        start_stroke_index=0, end_stroke_index=2,
+        zd=495.62, zg=507.91, dd=478.14, gg=548.93, stroke_count=3, level=1,
+    )
+    zs2 = Zhongshu(
+        index=1, start_timestamp="2024-12-06", end_timestamp="2025-04-11",
+        start_stroke_index=4, end_stroke_index=6,
+        zd=562.43, zg=593.40, dd=472.40, gg=599.46, stroke_count=3, level=1,
+    )
+    # Third L1 box overlapping the merged L2's GG (599.46) must NOT chain into L2.
+    zs3 = Zhongshu(
+        index=2, start_timestamp="2025-07-01", end_timestamp="2025-10-01",
+        start_stroke_index=8, end_stroke_index=10,
+        zd=600.0, zg=620.0, dd=580.0, gg=640.0, stroke_count=3, level=1,
+    )
+    merged, idx_map = expand_l2_zhongshus([zs1, zs2, zs3])
+    assert len(merged) == 2
+    assert merged[0].level == 2 and merged[0].upgraded is True
+    assert merged[0].zd == 478.14 and merged[0].zg == 548.93
+    assert merged[0].dd == 472.40 and merged[0].gg == 599.46
+    assert merged[1].level == 1 and merged[1].index == 1
+    assert idx_map == {0: 0, 1: 0, 2: 1}
+
+    # Exact 1-price touch (curr.dd == prev.gg) must NOT merge into zero-height box.
+    touch_b = zs2.model_copy(update={"dd": 548.93, "gg": 610.0})
+    unmerged, _ = expand_l2_zhongshus([zs1, touch_b])
+    assert len(unmerged) == 2
+
+
+def test_lesson_17_29_downside_trend_state_requires_confirmation() -> None:
+    """Dipping into [DD, ZD] without sell_3 or descending boxes stays chop;
+    breaking below DD or having an active sell_3 flips to downtrend."""
+    from chan_stocks.chan.engine import _derive_trend_state
+
+    zs = Zhongshu(
+        index=0, start_timestamp="2026-06-05", end_timestamp="2026-10-09",
+        start_stroke_index=0, end_stroke_index=3,
+        zd=745.31, zg=754.11, dd=712.48, gg=779.08, stroke_count=4,
+    )
+    # Inside [DD, ZD] with no sell_3 -> consolidation (zhongshu_chop).
+    assert _derive_trend_state([], [zs], [], "below_zd", 729.61) == "zhongshu_chop"
+    # Below DD -> downtrend.
+    assert _derive_trend_state([], [zs], [], "below_zd", 705.00) == "downtrend"
+    # Inside [DD, ZD] WITH active sell_3 -> downtrend.
+    sell3 = ChanSignal(
+        signal_type="sell_3", label="3rd Sell", timestamp="2026-12-01",
+        price=740.0, stroke_index=5, zhongshu_index=0, details="test",
+    )
+    assert _derive_trend_state([], [zs], [sell3], "below_zd", 729.61) == "downtrend"
+    # Upside above_zg stays uptrend.
+    assert _derive_trend_state([], [zs], [], "above_zg", 760.00) == "uptrend"
+
+
+def test_compute_developing_stroke_handles_live_extension() -> None:
+    """When close breaks past last_stroke.end_price, report same-direction
+    extension rather than an inverted opposite-direction stroke."""
+    import numpy as np
+
+    dates = pd.date_range("2026-01-01", periods=10, freq="D")
+    closes = [110, 108, 106, 104, 102, 100, 99, 98, 97, 95]
+    df = pd.DataFrame(
+        {"open": closes, "high": [c + 1 for c in closes], "low": [c - 1 for c in closes], "close": closes, "volume": 1000},
+        index=dates,
+    )
+    last_down = Stroke(
+        index=0, direction="down", start_timestamp=dates[0].isoformat(), end_timestamp=dates[5].isoformat(),
+        start_raw_index=0, end_raw_index=5, start_price=110.0, end_price=100.0, high=110.0, low=100.0,
+    )
+    dev = compute_developing_stroke(df, [last_down], np.full(10, -1.0))
+    assert dev is not None
+    assert dev.direction == "down"
+    assert dev.start_price == 110.0
+    assert dev.end_price == 95.0
