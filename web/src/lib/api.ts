@@ -20,7 +20,7 @@ export function getApiBaseUrl(): string {
 
 export const API_BASE_URL: string = getApiBaseUrl();
 
-export type Timeframe = "1Week" | "1Day" | "2Hour" | "1Hour";
+export type Timeframe = "1Month" | "1Week" | "1Day" | "2Hour" | "1Hour";
 export type AssetClass = "core_etf" | "individual_stock" | "cash_etf";
 
 // ---------- OHLCV ----------
@@ -284,6 +284,7 @@ export interface TickerAnalysis {
   weekly_indicators: IndicatorSnapshot;
   daily_indicators: IndicatorSnapshot;
   hourly_indicators: IndicatorSnapshot | null;
+  monthly_chan?: ChanTimeframeAnalysis | null;
   weekly_chan: ChanTimeframeAnalysis;
   daily_chan: ChanTimeframeAnalysis;
   two_hour_chan?: ChanTimeframeAnalysis | null;

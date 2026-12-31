@@ -1514,13 +1514,15 @@ export default function MultiPaneChart({
   const ind = indicatorColors(isDark);
 
   const tfLabel =
-    timeframe === "1Week"
-      ? "W"
-      : timeframe === "1Day"
-        ? "D"
-        : timeframe === "2Hour"
-          ? "2H"
-          : "1H";
+    timeframe === "1Month"
+      ? "M"
+      : timeframe === "1Week"
+        ? "W"
+        : timeframe === "1Day"
+          ? "D"
+          : timeframe === "2Hour"
+            ? "2H"
+            : "1H";
 
   return (
     <div>

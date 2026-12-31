@@ -40,6 +40,29 @@ def resample_daily_to_weekly(daily_df: pd.DataFrame) -> pd.DataFrame:
     return weekly
 
 
+def resample_daily_to_monthly(daily_df: pd.DataFrame) -> pd.DataFrame:
+    """Resample 1Day bars to 1Month using pandas.resample('ME') (month-end)."""
+    if daily_df is None or daily_df.empty:
+        return normalize_ohlcv_df(pd.DataFrame())
+
+    df = normalize_ohlcv_df(daily_df)
+    monthly = (
+        df.resample("ME")
+        .agg(
+            {
+                "open": "first",
+                "high": "max",
+                "low": "min",
+                "close": "last",
+                "volume": "sum",
+            }
+        )
+        .dropna(subset=["open", "high", "low", "close"])
+    )
+    monthly.index.name = "timestamp"
+    return monthly
+
+
 def resample_hourly_to_2hour(hourly_df: pd.DataFrame) -> pd.DataFrame:
     """Resample 1Hour bars to 2Hour using pandas.resample('2h')."""
     if hourly_df is None or hourly_df.empty:

@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-Timeframe = Literal["1Week", "1Day", "2Hour", "1Hour"]
+Timeframe = Literal["1Month", "1Week", "1Day", "2Hour", "1Hour"]
 AssetClass = Literal["core_etf", "individual_stock", "cash_etf"]
 
 
@@ -205,6 +205,7 @@ class TickerAnalysis(BaseModel):
     weekly_indicators: IndicatorSnapshot
     daily_indicators: IndicatorSnapshot
     hourly_indicators: IndicatorSnapshot | None = None
+    monthly_chan: ChanTimeframeAnalysis | None = None
     weekly_chan: ChanTimeframeAnalysis
     daily_chan: ChanTimeframeAnalysis
     two_hour_chan: ChanTimeframeAnalysis | None = None

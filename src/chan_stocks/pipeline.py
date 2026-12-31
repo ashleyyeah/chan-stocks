@@ -16,6 +16,7 @@ from chan_stocks.data import (
     MarketDataStore,
     append_live_bar_in_memory,
     build_data_provider,
+    resample_daily_to_monthly,
     resample_daily_to_weekly,
     resample_hourly_to_2hour,
 )
@@ -128,6 +129,21 @@ def analyze_ticker(
         )
 
     # Chan Theory structure: Weekly macro context + Daily execution signals.
+    monthly_df = resample_daily_to_monthly(daily_df) if not daily_df.empty else daily_df
+    monthly_ind_df = compute_all_indicators(monthly_df) if not monthly_df.empty else monthly_df
+    monthly_chan = (
+        analyze_chan_structure(
+            monthly_ind_df,
+            "1Month",
+            overlap_tolerance_pct=config.chan.overlap_tolerance_pct,
+            merge_overlapping_zhongshus=config.chan.merge_overlapping_zhongshus,
+            divergence_area_threshold=config.chan.divergence_area_threshold,
+            allow_reclaim_buy2=config.chan.allow_reclaim_buy2,
+        )
+        if not monthly_ind_df.empty
+        else None
+    )
+
     weekly_chan = analyze_chan_structure(
         weekly_ind_df,
         "1Week",
@@ -251,6 +267,7 @@ def analyze_ticker(
         weekly_indicators=weekly_snap,
         daily_indicators=daily_snap,
         hourly_indicators=hourly_snap,
+        monthly_chan=monthly_chan,
         weekly_chan=weekly_chan,
         daily_chan=daily_chan,
         two_hour_chan=two_hour_chan,

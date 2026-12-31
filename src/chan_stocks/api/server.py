@@ -34,6 +34,7 @@ from chan_stocks.data import (
     MarketDataStore,
     append_live_bar_in_memory,
     build_data_provider,
+    resample_daily_to_monthly,
     resample_daily_to_weekly,
     resample_hourly_to_2hour,
 )
@@ -58,7 +59,7 @@ from chan_stocks.pipeline import analyze_ticker, run_morning_report
 
 logger = logging.getLogger(__name__)
 
-Timeframe = Literal["1Week", "1Day", "2Hour", "1Hour"]
+Timeframe = Literal["1Month", "1Week", "1Day", "2Hour", "1Hour"]
 
 _REPORT_FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_morning_report\.md$")
 _CHART_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.png$")
@@ -241,7 +242,7 @@ def _clean_float(val: object) -> float | None:
 
 def _bar_time(ts: pd.Timestamp, timeframe: str) -> str | int:
     """TradingView Lightweight Charts v5 time format per timeframe."""
-    if timeframe in ("1Day", "1Week"):
+    if timeframe in ("1Day", "1Week", "1Month"):
         return ts.strftime("%Y-%m-%d")
     return int(pd.Timestamp(ts).timestamp())
 
@@ -480,7 +481,9 @@ def create_app(
                 live_bar = None
             df, has_live_bar = append_live_bar_in_memory(df, live_bar)
 
-        if timeframe == "1Week":
+        if timeframe == "1Month":
+            df = resample_daily_to_monthly(df)
+        elif timeframe == "1Week":
             df = resample_daily_to_weekly(df)
         elif timeframe == "2Hour":
             df = resample_hourly_to_2hour(df)
@@ -512,6 +515,8 @@ def create_app(
         source_tf: StoredTimeframe = "1Hour" if timeframe in ("1Hour", "2Hour") else "1Day"
 
         def _resample(raw: pd.DataFrame) -> pd.DataFrame:
+            if timeframe == "1Month":
+                return resample_daily_to_monthly(raw)
             if timeframe == "1Week":
                 return resample_daily_to_weekly(raw)
             if timeframe == "2Hour":

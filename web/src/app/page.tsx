@@ -37,6 +37,7 @@ import {
 type ViewMode = "deep" | "grid";
 
 const TIMEFRAME_TABS: { key: Timeframe; label: string }[] = [
+  { key: "1Month", label: "M" },
   { key: "1Week", label: "W" },
   { key: "1Day", label: "D" },
   { key: "2Hour", label: "2H" },
@@ -346,6 +347,7 @@ export default function HomePage() {
   // ---------- derived chart props ----------
   const chanForChart = useMemo(() => {
     if (!deepData) return null;
+    if (timeframe === "1Month") return deepData.analysis.monthly_chan ?? null;
     if (timeframe === "1Week") return deepData.analysis.weekly_chan;
     if (timeframe === "2Hour") return deepData.analysis.two_hour_chan ?? null;
     if (timeframe === "1Hour") return deepData.analysis.hourly_chan ?? null;

@@ -774,3 +774,18 @@ def test_2hour_timeframe_ohlcv_indicators_and_chan(tmp_path: Path) -> None:
     two_h = chan_resp.json()["two_hour_chan"]
     assert two_h is not None
     assert two_h["timeframe"] == "2Hour"
+
+    # 1Month resamples cleanly from cached 1Day bars
+    ohlcv_1m = test_client.get("/api/ohlcv/SPY", params={"timeframe": "1Month", "limit": 200})
+    assert ohlcv_1m.status_code == 200
+    assert ohlcv_1m.json()["timeframe"] == "1Month"
+    assert len(ohlcv_1m.json()["bars"]) > 0
+    assert isinstance(ohlcv_1m.json()["bars"][-1]["time"], str)
+
+    ind_1m = test_client.get("/api/indicators/SPY", params={"timeframe": "1Month", "limit": 60})
+    assert ind_1m.status_code == 200
+    assert ind_1m.json()["timeframe"] == "1Month"
+
+    monthly = chan_resp.json()["monthly_chan"]
+    assert monthly is not None
+    assert monthly["timeframe"] == "1Month"
