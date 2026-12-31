@@ -49,14 +49,16 @@ const DEFAULT_OPTIONS: ChanOverlayOptions = {
 
 // ---------- palette ----------
 
-const ZS_L1_FILL = "rgba(37, 99, 235, 0.14)";
-const ZS_L2_FILL = "rgba(124, 58, 237, 0.16)";
-const ZS_L1_BORDER = "#2563eb";
-const ZS_L2_BORDER = "#7c3aed";
+const ZS_L1_FILL = "rgba(37, 99, 235, 0.08)";
+const ZS_L2_FILL = "rgba(124, 58, 237, 0.09)";
+const ZS_L1_BORDER = "rgba(59, 130, 246, 0.55)";
+const ZS_L2_BORDER = "rgba(139, 92, 246, 0.55)";
 const ZS_L1_PILL = "rgba(37, 99, 235, 0.9)";
 const ZS_L2_PILL = "rgba(124, 58, 237, 0.9)";
-const ENVELOPE_STROKE = "rgba(37, 99, 235, 0.45)";
-const ENVELOPE_FILL = "rgba(147, 197, 253, 0.08)";
+const ENVELOPE_L1_STROKE = "rgba(59, 130, 246, 0.88)";
+const ENVELOPE_L2_STROKE = "rgba(139, 92, 246, 0.88)";
+const ENVELOPE_L1_FILL = "rgba(59, 130, 246, 0.14)";
+const ENVELOPE_L2_FILL = "rgba(139, 92, 246, 0.15)";
 const STROKE_COLOR = "rgba(71, 85, 105, 0.65)"; // slate
 const BUY_COLOR = "#15803d";
 const SELL_COLOR = "#b91c1c";
@@ -333,22 +335,24 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
 
       const isL2 = zs.upgraded || zs.level >= 2;
 
-      // --- outer [DD, GG] envelope (only when it extends past [ZD, ZG]) ---
+      // --- outer [DD, GG] range (primary visual zone) ---
       const yGg = toY(zs.gg);
       const yDd = toY(zs.dd);
+      let outerTop: number | null = null;
       if ((zs.gg > zs.zg || zs.dd < zs.zd) && yGg != null && yDd != null) {
         const envTop = Math.min(yGg, yDd);
         const envBottom = Math.max(yGg, yDd);
-        context.fillStyle = ENVELOPE_FILL;
+        outerTop = envTop;
+        context.fillStyle = isL2 ? ENVELOPE_L2_FILL : ENVELOPE_L1_FILL;
         context.fillRect(dx1, envTop, boxW, envBottom - envTop);
-        context.strokeStyle = ENVELOPE_STROKE;
-        context.lineWidth = 1 * vpr;
-        context.setLineDash([4 * hpr, 3 * hpr]);
+        context.strokeStyle = isL2 ? ENVELOPE_L2_STROKE : ENVELOPE_L1_STROKE;
+        context.lineWidth = 1.75 * vpr;
+        context.setLineDash([6 * hpr, 4 * hpr]);
         context.strokeRect(dx1, envTop, boxW, envBottom - envTop);
         context.setLineDash([]);
       }
 
-      // --- core [ZD, ZG] Zhongshu box ---
+      // --- inner [ZD, ZG] core overlap (subtler nested fulcrum inside [DD, GG]) ---
       const yZg = toY(zs.zg);
       const yZd = toY(zs.zd);
       if (yZg == null || yZd == null) continue;
@@ -358,10 +362,10 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
       context.fillStyle = isL2 ? ZS_L2_FILL : ZS_L1_FILL;
       context.fillRect(dx1, coreTop, boxW, coreBottom - coreTop);
       context.strokeStyle = isL2 ? ZS_L2_BORDER : ZS_L1_BORDER;
-      context.lineWidth = 1.5 * vpr;
+      context.lineWidth = 1 * vpr;
       context.strokeRect(dx1, coreTop, boxW, coreBottom - coreTop);
 
-      // --- compact label pill near the top edge of [ZD, ZG] ---
+      // --- compact label pill anchored to the outer range top (fallback coreTop) ---
       const text = `ZS ${zs.index}${isL2 ? " [L2]" : ""}`;
       const fontSize = 10 * vpr;
       context.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -373,7 +377,7 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
       // Top-left when the left edge is on-screen, top-right otherwise.
       let labelX = x1 >= 0 ? dx1 + 3 * vpr : dx2 - labelW - 3 * vpr;
       labelX = Math.max(2 * vpr, Math.min(labelX, bitmapWidth - labelW - 2 * vpr));
-      let labelY = coreTop - labelH - 2 * vpr; // just above the top edge
+      let labelY = (outerTop ?? coreTop) - labelH - 2 * vpr; // just above the range top
       if (labelY < 0) labelY = 0; // fall back to inside the box
       labelY = Math.max(0, Math.min(labelY, bitmapHeight - labelH));
 

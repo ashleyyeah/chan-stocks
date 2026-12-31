@@ -421,15 +421,28 @@ const CHAN_LEGEND_OVERLAYS: {
   label: ReactNode;
 }[] = [
   {
-    id: "zd-zg",
+    id: "dd-gg",
     kind: "box",
     style: {
-      background: "rgba(37, 99, 235, 0.14)",
-      border: "1.5px solid #2563eb",
+      background: "rgba(59, 130, 246, 0.14)",
+      border: "1.75px dashed rgba(59, 130, 246, 0.88)",
     },
     label: (
       <>
-        <strong>ZD–ZG</strong> Core range (中枢 · support–resistance)
+        <strong>DD–GG</strong> Full trading range (波动区间)
+      </>
+    ),
+  },
+  {
+    id: "zd-zg",
+    kind: "box",
+    style: {
+      background: "rgba(37, 99, 235, 0.08)",
+      border: "1px solid rgba(59, 130, 246, 0.55)",
+    },
+    label: (
+      <>
+        <strong>ZD–ZG</strong> Core overlap seam (中枢核心)
       </>
     ),
   },
@@ -437,25 +450,12 @@ const CHAN_LEGEND_OVERLAYS: {
     id: "l2",
     kind: "box",
     style: {
-      background: "rgba(124, 58, 237, 0.16)",
-      border: "1.5px solid #7c3aed",
+      background: "rgba(139, 92, 246, 0.15)",
+      border: "1.75px dashed rgba(139, 92, 246, 0.88)",
     },
     label: (
       <>
         <strong>[L2]</strong> Larger 9-swing range (九段升级)
-      </>
-    ),
-  },
-  {
-    id: "dd-gg",
-    kind: "box",
-    style: {
-      background: "rgba(147, 197, 253, 0.08)",
-      border: "1px dashed rgba(37, 99, 235, 0.65)",
-    },
-    label: (
-      <>
-        <strong>DD–GG</strong> Outer extremes (波动区间)
       </>
     ),
   },

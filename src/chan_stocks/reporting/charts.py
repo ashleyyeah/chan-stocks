@@ -436,32 +436,32 @@ def _draw_chan_overlays(
         if height <= 0:
             continue
 
-        # Optional outer [DD, GG] resistance/support envelope
+        # Outer [DD, GG] full trading range (primary visual zone)
         if show_envelope and zs.gg > zs.dd and (zs.gg > zs.zg or zs.dd < zs.zd):
             ax.add_patch(
                 Rectangle(
                     (x0 - 0.5, zs.dd),
                     (x1 - x0) + 1.0,
                     zs.gg - zs.dd,
-                    facecolor="#dbeafe",
-                    alpha=0.14,
-                    edgecolor="#60a5fa",
+                    facecolor="#93c5fd",
+                    alpha=0.22,
+                    edgecolor=_ZS_EDGE,
                     linestyle="--",
-                    linewidth=0.9,
+                    linewidth=1.5,
                     zorder=1.8,
                 )
             )
 
-        # Inner strict core [ZD, ZG]
+        # Inner strict core [ZD, ZG] (subtler nested overlap band)
         ax.add_patch(
             Rectangle(
                 (x0 - 0.5, zs.zd),
                 (x1 - x0) + 1.0,
                 height,
-                facecolor="#93c5fd",
-                alpha=0.28,
-                edgecolor=_ZS_EDGE,
-                linewidth=1.1,
+                facecolor="#bfdbfe",
+                alpha=0.14,
+                edgecolor="#60a5fa",
+                linewidth=0.9,
                 zorder=2.0,
             )
         )
