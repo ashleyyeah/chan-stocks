@@ -11,8 +11,17 @@
  * pairing math runs client-side in `analyzeRsuLots`.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+} from "react";
 import { fetchChanStructure, type TickerAnalysis } from "@/lib/api";
+import { parseRsuLotsCsv } from "@/lib/csvParser";
 import {
   analyzeRsuLots,
   loadPortfolioState,
@@ -39,7 +48,7 @@ const TREND_META: Record<
   { label: string; className: string }
 > = {
   uptrend: { label: "Uptrend", className: "badge up" },
-  zhongshu_chop: { label: "盘整 Chop", className: "badge neutral" },
+  zhongshu_chop: { label: "Consolidation (盘整)", className: "badge neutral" },
   downtrend: { label: "Downtrend", className: "badge down" },
 };
 
@@ -148,6 +157,85 @@ export default function RsuUnwindTool() {
     ]);
   }, []);
 
+  // ---------- tax-lot CSV import (100% in-browser, never uploaded) ----------
+  const [importMsg, setImportMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const applyLotsCsv = useCallback(
+    async (file: File) => {
+      setImportMsg(null);
+      let result;
+      try {
+        // The CSV is read + parsed strictly here in the browser; no byte of
+        // it (and none of the resulting lots) is ever sent to a backend.
+        const text = await file.text();
+        result = parseRsuLotsCsv(text, ticker.trim() || undefined);
+      } catch {
+        setImportMsg({
+          tone: "err",
+          text: "Couldn't read that file — please try again.",
+        });
+        return;
+      }
+      if (result.lots.length === 0) {
+        setImportMsg({
+          tone: "err",
+          text: result.warning ?? "No vest lots were found in that CSV.",
+        });
+        return;
+      }
+      const imported: RsuLot[] = result.lots.map((l) => ({
+        id: newRsuLotId(),
+        vestDate: l.vestDate,
+        shares: l.shares,
+        vestPrice: l.vestPrice,
+      }));
+      setLots((prev) => [...prev, ...imported]);
+      setImportMsg({
+        tone: "ok",
+        text: `Imported ${imported.length} lot${imported.length === 1 ? "" : "s"} locally${
+          result.skippedRows > 0
+            ? ` · ${result.skippedRows} row${result.skippedRows === 1 ? "" : "s"} skipped`
+            : ""
+        } — parsed in your browser, nothing uploaded.`,
+      });
+    },
+    [ticker],
+  );
+
+  const onFileInputChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) void applyLotsCsv(file);
+      e.target.value = ""; // allow re-importing the same file later
+    },
+    [applyLotsCsv],
+  );
+
+  const onCardDragOver = useCallback((e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault(); // required so the drop event fires
+    setDragActive(true);
+  }, []);
+
+  const onCardDragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget;
+    if (next instanceof Node && e.currentTarget.contains(next)) {
+      return; // still inside the card (moving over a child element)
+    }
+    setDragActive(false);
+  }, []);
+
+  const onCardDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setDragActive(false);
+      const file = e.dataTransfer.files?.[0];
+      if (file) void applyLotsCsv(file);
+    },
+    [applyLotsCsv],
+  );
+
   // ---------- derived pairing copy ----------
   const unpairedLoss = result
     ? Math.max(0, -result.totalLossDollars - result.pairing.pairedGainDollars)
@@ -255,15 +343,54 @@ export default function RsuUnwindTool() {
       </div>
 
       {/* ================= lot editor ================= */}
-      <div className="card">
+      <div
+        className="card"
+        style={
+          dragActive
+            ? { borderStyle: "dashed", borderColor: "var(--accent)" }
+            : undefined
+        }
+        onDragOver={onCardDragOver}
+        onDragLeave={onCardDragLeave}
+        onDrop={onCardDrop}
+      >
         <div className="row" style={{ gap: 10, justifyContent: "space-between", marginBottom: 10 }}>
           <div className="card-title" style={{ marginBottom: 0 }}>
             RSU Vest Lots (local only)
           </div>
-          <button className="btn" onClick={addLot}>
-            + Add Lot
-          </button>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              style={{ display: "none" }}
+              onChange={onFileInputChange}
+              aria-label="Import RSU tax lots CSV"
+            />
+            <button
+              className="btn"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Import Tax Lots CSV
+            </button>
+            <button className="btn" onClick={addLot}>
+              + Add Lot
+            </button>
+          </div>
         </div>
+
+        {importMsg && (
+          <p
+            role="status"
+            style={{
+              fontSize: 12.5,
+              marginBottom: 10,
+              color: importMsg.tone === "err" ? "var(--down)" : "var(--accent)",
+            }}
+          >
+            {importMsg.text}
+          </p>
+        )}
 
         {lots.length === 0 ? (
           <p className="muted" style={{ fontSize: 13 }}>

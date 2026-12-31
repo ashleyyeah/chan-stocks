@@ -3,16 +3,26 @@
 /**
  * 100% browser-local portfolio rebalance planner (/playbook → Personal Planner).
  *
- * STRICT PRIVACY: every personal number (account weights, $ balances, tax
+ * STRICT PRIVACY: every personal number (account ledger, $ balances, tax
  * brackets, RSU tickers/cap) lives only in React state + localStorage and is
- * NEVER sent to the backend or any LLM. The only network calls are the public
- * market-data fetches `fetchChanStructure("SPY")` and
- * `fetchChanStructure(rsuSymbol)` — they carry no personal data. All math runs
- * client-side via `computePortfolioPlan` in `@/lib/portfolioPlanner`.
+ * NEVER sent to the backend or any LLM. Brokerage Positions CSVs are parsed
+ * strictly in-browser (`parsePositionsCsv`) and never uploaded either. The
+ * only network calls are the public market-data fetches `fetchChanStructure("SPY")`
+ * and `fetchChanStructure(rsuSymbol)` — they carry no personal data. All math
+ * runs client-side via `computePortfolioPlan` in `@/lib/portfolioPlanner`.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+} from "react";
 import { fetchChanStructure, type TickerAnalysis } from "@/lib/api";
+import { parsePositionsCsv } from "@/lib/csvParser";
 import {
   clearPortfolioState,
   clearRsuLots,
@@ -21,16 +31,18 @@ import {
   loadPortfolioState,
   loadRsuLots,
   macroRegimeLabel,
+  newAccountId,
   regimeTargetsForCoreFloor,
+  rollupAccountsToSlices,
   savePortfolioState,
+  type AccountEntry,
   type AccountKey,
-  type AccountSlice,
   type FederalBracket,
-  type InputMode,
   type LocalPortfolioState,
   type PlanNote,
   type PlanTone,
   type StateTaxTier,
+  type UnitScale,
 } from "@/lib/portfolioPlanner";
 
 const CORE_FLOOR_PRESETS: { floor: number; label: string }[] = [
@@ -69,48 +81,7 @@ function parseNumInput(raw: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** Small labeled numeric field used across the account input cards. */
-function NumField({
-  label,
-  value,
-  onChange,
-  prefix,
-  suffix,
-}: {
-  label: string;
-  value: number;
-  onChange: (n: number) => void;
-  prefix?: string;
-  suffix?: string;
-}) {
-  return (
-    <label className="stack" style={{ gap: 4 }}>
-      <span className="muted" style={{ fontSize: 11.5, fontWeight: 600 }}>
-        {label}
-      </span>
-      <span className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
-        {prefix && (
-          <span className="muted mono" style={{ fontSize: 12 }}>
-            {prefix}
-          </span>
-        )}
-        <input
-          className="input mono"
-          type="number"
-          inputMode="decimal"
-          style={{ width: "100%", minWidth: 0, fontSize: 13 }}
-          value={Number.isFinite(value) ? value : 0}
-          onChange={(e) => onChange(parseNumInput(e.target.value))}
-        />
-        {suffix && (
-          <span className="muted mono" style={{ fontSize: 12 }}>
-            {suffix}
-          </span>
-        )}
-      </span>
-    </label>
-  );
-}
+const roundClean = (x: number): number => Math.round(x * 100) / 100;
 
 /** One account note row: colored dot + bold title + muted body. */
 function NoteRow({ note }: { note: PlanNote }) {
@@ -135,6 +106,11 @@ function NoteRow({ note }: { note: PlanNote }) {
       </div>
     </div>
   );
+}
+
+interface ImportMessage {
+  tone: "ok" | "err";
+  text: string;
 }
 
 export default function PortfolioPlanner() {
@@ -213,16 +189,177 @@ export default function PortfolioPlanner() {
     [state, spyAnalysis, rsuAnalysis],
   );
 
+  // Automatic ledger roll-up for the footer summary strip (no manual summing).
+  const ledgerRollup = useMemo(
+    () =>
+      state.accounts.length > 0
+        ? rollupAccountsToSlices(state.accounts, state.unitScale)
+        : null,
+    [state.accounts, state.unitScale],
+  );
+
   // ---------- state updaters ----------
   const patchState = useCallback((patch: Partial<LocalPortfolioState>) => {
     setState((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const updateSlice = useCallback(
-    (key: AccountKey, patch: Partial<AccountSlice>) => {
-      setState((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
+  /** Ledger edits keep the legacy roth/traditional/taxable slices in sync. */
+  const syncLedger = useCallback(
+    (prev: LocalPortfolioState, accounts: AccountEntry[]): LocalPortfolioState => {
+      const rollup = rollupAccountsToSlices(accounts, prev.unitScale);
+      return {
+        ...prev,
+        accounts,
+        roth: rollup.slices.roth,
+        traditional: rollup.slices.traditional,
+        taxable: rollup.slices.taxable,
+      };
     },
     [],
+  );
+
+  const addAccount = useCallback(() => {
+    setState((prev) =>
+      syncLedger(prev, [
+        ...prev.accounts,
+        {
+          id: newAccountId(),
+          name: "New Account",
+          taxType: "taxable",
+          equity: 0,
+          cash: 0,
+          rsu: 0,
+        },
+      ]),
+    );
+  }, [syncLedger]);
+
+  const updateAccount = useCallback(
+    (id: string, patch: Partial<AccountEntry>) => {
+      setState((prev) =>
+        syncLedger(
+          prev,
+          prev.accounts.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+        ),
+      );
+    },
+    [syncLedger],
+  );
+
+  const removeAccount = useCallback(
+    (id: string) => {
+      setState((prev) =>
+        syncLedger(
+          prev,
+          prev.accounts.filter((a) => a.id !== id),
+        ),
+      );
+    },
+    [syncLedger],
+  );
+
+  /** Unit toggle converts values in place (×1000 / ÷1000, rounded cleanly). */
+  const onUnitScaleChange = useCallback(
+    (next: UnitScale) => {
+      setState((prev) => {
+        if (prev.unitScale === next) return prev;
+        const factor = next === "dollars" ? 1000 : 1 / 1000;
+        const accounts = prev.accounts.map((a) => ({
+          ...a,
+          equity: roundClean(a.equity * factor),
+          cash: roundClean(a.cash * factor),
+          rsu: roundClean(a.rsu * factor),
+        }));
+        return syncLedger({ ...prev, unitScale: next }, accounts);
+      });
+    },
+    [syncLedger],
+  );
+
+  // ---------- brokerage Positions CSV import (100% in-browser) ----------
+  const [importMsg, setImportMsg] = useState<ImportMessage | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const applyPositionsCsv = useCallback(
+    async (file: File) => {
+      setImportMsg(null);
+      let result;
+      try {
+        // The CSV text is read and parsed strictly here in the browser —
+        // it is never sent anywhere, uploaded, or fetched from a backend.
+        const text = await file.text();
+        result = parsePositionsCsv(text, state.rsuSymbol);
+      } catch {
+        setImportMsg({
+          tone: "err",
+          text: "Couldn't read that file — please try again.",
+        });
+        return;
+      }
+      if (result.accounts.length === 0) {
+        setImportMsg({
+          tone: "err",
+          text: result.warning ?? "No positions were found in that CSV.",
+        });
+        return;
+      }
+      setState((prev) => {
+        // CSV values are raw dollars — convert into the current ledger unit.
+        const factor = prev.unitScale === "thousands" ? 1 / 1000 : 1;
+        const accounts: AccountEntry[] = result.accounts.map((a) => ({
+          id: newAccountId(),
+          name: a.name,
+          taxType: a.taxType,
+          equity: roundClean(a.equity * factor),
+          cash: roundClean(a.cash * factor),
+          rsu: roundClean(a.rsu * factor),
+        }));
+        return syncLedger(prev, accounts);
+      });
+      setImportMsg({
+        tone: "ok",
+        text: `Imported ${result.accounts.length} account${
+          result.accounts.length === 1 ? "" : "s"
+        } from ${file.name} — parsed locally in your browser, nothing uploaded.`,
+      });
+    },
+    [state.rsuSymbol, syncLedger],
+  );
+
+  const onFileInputChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) void applyPositionsCsv(file);
+      e.target.value = ""; // allow re-importing the same file later
+    },
+    [applyPositionsCsv],
+  );
+
+  const onCardDragOver = useCallback((e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault(); // required so the drop event fires
+    setDragActive(true);
+  }, []);
+
+  const onCardDragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget;
+    if (
+      next instanceof Node &&
+      e.currentTarget.contains(next)
+    ) {
+      return; // still inside the card (moving over a child element)
+    }
+    setDragActive(false);
+  }, []);
+
+  const onCardDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setDragActive(false);
+      const file = e.dataTransfer.files?.[0];
+      if (file) void applyPositionsCsv(file);
+    },
+    [applyPositionsCsv],
   );
 
   // ---------- privacy-bar utilities ----------
@@ -254,86 +391,20 @@ export default function PortfolioPlanner() {
     setState(defaultPortfolioState());
     setRsuAnalysis(null);
     setRsuError(null);
+    setImportMsg(null);
     setConfirmClear(false);
     // RsuUnwindTool re-reads localStorage when its tab remounts.
   }, []);
 
-  // ---------- account input card ----------
-  const renderAccountCard = (
-    key: AccountKey,
-    title: string,
-    showRsuField: boolean,
-  ) => {
-    const slice = state[key];
-    const acct = plan.accounts.find((a) => a.key === key);
-    const weightLabel =
-      state.mode === "percent"
-        ? `${(acct?.weightPct ?? 0).toFixed(1)}% of portfolio`
-        : fmtMoney(acct?.balance ?? 0);
-    return (
-      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div className="row" style={{ gap: 8, justifyContent: "space-between" }}>
-          <span style={{ fontSize: 13.5, fontWeight: 700 }}>{title}</span>
-          <span className="badge neutral mono" style={{ whiteSpace: "nowrap" }}>
-            {weightLabel}
-          </span>
-        </div>
-
-        {state.mode === "percent" ? (
-          <NumField
-            label="% of Portfolio"
-            value={slice.sharePct}
-            onChange={(n) => updateSlice(key, { sharePct: n })}
-            suffix="%"
-          />
-        ) : (
-          <NumField
-            label="$ Balance (local only)"
-            value={slice.balance}
-            onChange={(n) => updateSlice(key, { balance: n })}
-            prefix="$"
-          />
-        )}
-
-        <div className="grid" style={{ gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-          <NumField
-            label="% Broad ETFs"
-            value={slice.equityPct}
-            onChange={(n) => updateSlice(key, { equityPct: n })}
-            suffix="%"
-          />
-          <NumField
-            label="% Cash / T-Bills"
-            value={slice.cashPct}
-            onChange={(n) => updateSlice(key, { cashPct: n })}
-            suffix="%"
-          />
-          {showRsuField && (
-            <NumField
-              label="% Company RSUs"
-              value={slice.rsuPct}
-              onChange={(n) => updateSlice(key, { rsuPct: n })}
-              suffix="%"
-            />
-          )}
-        </div>
-
-        {acct && (
-          <div
-            className="mono muted"
-            style={{ fontSize: 11.5, borderTop: "1px solid var(--line-soft)", paddingTop: 8 }}
-          >
-            {`Mix: ${acct.equityPct.toFixed(0)}% ETF · ${acct.cashPct.toFixed(0)}% cash · ${acct.rsuPct.toFixed(0)}% RSU`}
-            {state.mode === "dollars" && acct.balance != null
-              ? ` — ${fmtMoney((acct.balance * acct.equityPct) / 100)} ETF / ${fmtMoney(
-                  (acct.balance * acct.cashPct) / 100,
-                )} cash`
-              : ""}
-          </div>
-        )}
-      </div>
-    );
-  };
+  // ---------- render ----------
+  const equityWidth = Math.max(0, Math.min(100, plan.totalEquityPct));
+  const cashWidth = Math.max(0, Math.min(100 - equityWidth, plan.totalCashPct));
+  const rsuWidth = Math.max(0, 100 - equityWidth - cashWidth);
+  // Raw $ figures are shown only when the Hide Amounts mask is off; the
+  // ledger always carries dollars, so it counts as "dollars visible" context.
+  const dollarsVisible =
+    !state.hideAmounts && (state.mode === "dollars" || state.accounts.length > 0);
+  const unitSuffix = state.unitScale === "thousands" ? "k" : "$";
 
   // ---------- action card (live output) ----------
   const renderActionCard = (key: AccountKey) => {
@@ -352,9 +423,10 @@ export default function PortfolioPlanner() {
         <div className="row" style={{ gap: 8, justifyContent: "space-between" }}>
           <span style={{ fontSize: 13.5, fontWeight: 700 }}>{acct.label}</span>
           <span className="badge neutral mono" style={{ whiteSpace: "nowrap" }}>
-            {state.mode === "percent"
-              ? `${acct.weightPct.toFixed(1)}% wt`
-              : fmtMoney(acct.balance ?? 0)}
+            {acct.weightPct.toFixed(1)}% wt
+            {dollarsVisible && acct.balance != null
+              ? ` · ${fmtMoney(acct.balance)}`
+              : ""}
           </span>
         </div>
 
@@ -380,7 +452,7 @@ export default function PortfolioPlanner() {
                   <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t.label}</span>
                   <span className="mono" style={{ fontSize: 12, color: "var(--up)", whiteSpace: "nowrap" }}>
                     {t.fromPct.toFixed(0)}% → {t.toPct.toFixed(0)}%
-                    {t.dollars != null ? ` · ${fmtMoney(t.dollars)}` : ""}
+                    {dollarsVisible && t.dollars != null ? ` · ${fmtMoney(t.dollars)}` : ""}
                   </span>
                 </div>
                 <div className="muted" style={{ fontSize: 11.5, marginTop: 3 }}>
@@ -400,14 +472,9 @@ export default function PortfolioPlanner() {
     );
   };
 
-  // ---------- render ----------
-  const equityWidth = Math.max(0, Math.min(100, plan.totalEquityPct));
-  const cashWidth = Math.max(0, Math.min(100 - equityWidth, plan.totalCashPct));
-  const rsuWidth = Math.max(0, 100 - equityWidth - cashWidth);
-
   return (
     <div className="stack" style={{ gap: 16 }}>
-      {/* ================= privacy bar ================= */}
+      {/* ================= utility bar ================= */}
       <div className="card" style={{ padding: "10px 14px" }}>
         <div className="row" style={{ gap: 10 }}>
           <span
@@ -421,19 +488,29 @@ export default function PortfolioPlanner() {
           <div className="seg-control">
             <button
               type="button"
-              className={state.mode === "percent" ? "seg-btn active" : "seg-btn"}
-              onClick={() => patchState({ mode: "percent" as InputMode })}
+              className={state.unitScale === "thousands" ? "seg-btn active" : "seg-btn"}
+              onClick={() => onUnitScaleChange("thousands")}
             >
-              % Only (No Dollars)
+              $k (Thousands)
             </button>
             <button
               type="button"
-              className={state.mode === "dollars" ? "seg-btn active" : "seg-btn"}
-              onClick={() => patchState({ mode: "dollars" as InputMode })}
+              className={state.unitScale === "dollars" ? "seg-btn active" : "seg-btn"}
+              onClick={() => onUnitScaleChange("dollars")}
             >
-              $ Local
+              Exact $
             </button>
           </div>
+
+          <button
+            type="button"
+            className={state.hideAmounts ? "btn primary" : "btn"}
+            aria-pressed={state.hideAmounts}
+            title="Mask raw $ / $k figures everywhere and show percentages only"
+            onClick={() => patchState({ hideAmounts: !state.hideAmounts })}
+          >
+            Hide Amounts
+          </button>
 
           <span className="header-spacer" />
 
@@ -706,19 +783,241 @@ export default function PortfolioPlanner() {
         </div>
       </div>
 
-      {/* ================= account inputs ================= */}
-      <div className="grid cols-3">
-        {renderAccountCard("roth", "Roth 401(k) / IRA", false)}
-        {renderAccountCard("traditional", "Traditional 401(k)", false)}
-        {renderAccountCard("taxable", "Taxable Brokerage", true)}
-      </div>
+      {/* ================= multi-account ledger ================= */}
+      <div
+        className="card"
+        style={
+          dragActive
+            ? { borderStyle: "dashed", borderColor: "var(--accent)" }
+            : undefined
+        }
+        onDragOver={onCardDragOver}
+        onDragLeave={onCardDragLeave}
+        onDrop={onCardDrop}
+      >
+        <div
+          className="row"
+          style={{ gap: 8, justifyContent: "space-between", marginBottom: 4 }}
+        >
+          <div className="card-title" style={{ marginBottom: 0 }}>
+            Your Accounts
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              style={{ display: "none" }}
+              onChange={onFileInputChange}
+              aria-label="Import brokerage Positions CSV"
+            />
+            <button
+              className="btn"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Import Positions CSV
+            </button>
+            <button className="btn primary" onClick={addAccount}>
+              + Add Account
+            </button>
+          </div>
+        </div>
 
-      {plan.weightsNeedNormalize && (
-        <p className="muted" style={{ fontSize: 12, marginTop: -8 }}>
-          Account shares sum to {plan.weightsSum.toFixed(1)}% — weights are
-          auto-normalized cleanly in the math below.
+        <p className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+          Enter rough amounts in {state.unitScale === "thousands" ? "$k" : "exact $"} (or drop a
+          Fidelity / Schwab / Vanguard / E*TRADE Positions CSV) — percentages and totals
+          calculate automatically.
         </p>
-      )}
+
+        {importMsg && (
+          <div
+            role="status"
+            style={{
+              fontSize: 12.5,
+              marginBottom: 10,
+              color: importMsg.tone === "err" ? "var(--down)" : "var(--accent)",
+            }}
+          >
+            {importMsg.text}
+          </div>
+        )}
+
+        {state.accounts.length === 0 ? (
+          <p className="muted" style={{ fontSize: 13 }}>
+            No accounts yet — click <strong>+ Add Account</strong> or drop a
+            brokerage Positions CSV onto this card. Everything stays on this
+            device.
+          </p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="md-report-table" style={{ margin: 0 }}>
+              <thead>
+                <tr>
+                  <th>Account Name</th>
+                  <th>Tax Type</th>
+                  <th>Equities</th>
+                  <th>Cash / T-Bills</th>
+                  <th>RSUs</th>
+                  <th>Emergency</th>
+                  <th aria-label="Remove" />
+                </tr>
+              </thead>
+              <tbody>
+                {state.accounts.map((acct) => (
+                  <tr key={acct.id}>
+                    <td>
+                      <input
+                        className="input"
+                        style={{ fontSize: 12.5, padding: "4px 8px", minWidth: 150 }}
+                        placeholder="Account name"
+                        value={acct.name}
+                        onChange={(e) =>
+                          updateAccount(acct.id, { name: e.target.value })
+                        }
+                      />
+                    </td>
+                    <td>
+                      <select
+                        className="input"
+                        style={{ fontSize: 12.5, padding: "4px 8px" }}
+                        value={acct.taxType}
+                        onChange={(e) =>
+                          updateAccount(acct.id, {
+                            taxType: e.target.value as AccountKey,
+                          })
+                        }
+                      >
+                        <option value="roth">Roth</option>
+                        <option value="traditional">Traditional</option>
+                        <option value="taxable">Taxable</option>
+                      </select>
+                    </td>
+                    <td>
+                      <span className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
+                        <input
+                          className="input mono"
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          style={{ fontSize: 12.5, padding: "4px 8px", width: 90 }}
+                          value={acct.equity}
+                          onChange={(e) =>
+                            updateAccount(acct.id, {
+                              equity: parseNumInput(e.target.value),
+                            })
+                          }
+                        />
+                        <span className="muted mono" style={{ fontSize: 11.5 }}>
+                          {unitSuffix}
+                        </span>
+                      </span>
+                    </td>
+                    <td>
+                      <span className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
+                        <input
+                          className="input mono"
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          style={{ fontSize: 12.5, padding: "4px 8px", width: 90 }}
+                          value={acct.cash}
+                          onChange={(e) =>
+                            updateAccount(acct.id, {
+                              cash: parseNumInput(e.target.value),
+                            })
+                          }
+                        />
+                        <span className="muted mono" style={{ fontSize: 11.5 }}>
+                          {unitSuffix}
+                        </span>
+                      </span>
+                    </td>
+                    <td>
+                      <span className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
+                        <input
+                          className="input mono"
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          style={{ fontSize: 12.5, padding: "4px 8px", width: 90 }}
+                          value={acct.rsu}
+                          onChange={(e) =>
+                            updateAccount(acct.id, {
+                              rsu: parseNumInput(e.target.value),
+                            })
+                          }
+                        />
+                        <span className="muted mono" style={{ fontSize: 11.5 }}>
+                          {unitSuffix}
+                        </span>
+                      </span>
+                    </td>
+                    <td>
+                      <input
+                        type="checkbox"
+                        title="Exclude from investing allocation math"
+                        aria-label={`Exclude ${acct.name || "account"} from investing allocation math`}
+                        checked={acct.excludeFromInvestable === true}
+                        onChange={(e) =>
+                          updateAccount(acct.id, {
+                            excludeFromInvestable: e.target.checked,
+                          })
+                        }
+                      />
+                    </td>
+                    <td>
+                      <button
+                        className="btn"
+                        style={{ padding: "2px 9px", fontSize: 13 }}
+                        onClick={() => removeAccount(acct.id)}
+                        aria-label={`Remove ${acct.name || "account"}`}
+                      >
+                        ×
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {ledgerRollup && (
+          <div
+            className="row mono muted"
+            style={{
+              gap: 14,
+              marginTop: 12,
+              paddingTop: 10,
+              borderTop: "1px solid var(--line-soft)",
+              fontSize: 12,
+              flexWrap: "wrap",
+            }}
+          >
+            {!state.hideAmounts && (
+              <span>
+                Investable Total{" "}
+                <strong style={{ color: "var(--fg)" }}>
+                  {fmtMoney(ledgerRollup.investableTotalDollars)}
+                </strong>
+              </span>
+            )}
+            <span>
+              Roth {ledgerRollup.slices.roth.sharePct.toFixed(0)}% · Traditional{" "}
+              {ledgerRollup.slices.traditional.sharePct.toFixed(0)}% · Taxable{" "}
+              {ledgerRollup.slices.taxable.sharePct.toFixed(0)}%
+            </span>
+            {!state.hideAmounts && ledgerRollup.emergencyTotalDollars > 0 && (
+              <span>
+                Emergency Reserve{" "}
+                <strong style={{ color: "var(--fg)" }}>
+                  {fmtMoney(ledgerRollup.emergencyTotalDollars)}
+                </strong>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* ================= combined portfolio bar ================= */}
       <div className="card">
@@ -778,7 +1077,7 @@ export default function PortfolioPlanner() {
           <span className="mono muted" style={{ whiteSpace: "nowrap" }}>
             {plan.equityGapPct >= 0 ? "+" : ""}
             {plan.equityGapPct.toFixed(1)} pp vs target
-            {state.mode === "dollars" && plan.totalBalance > 0
+            {dollarsVisible && plan.totalBalance > 0
               ? ` · ${fmtMoney(plan.totalBalance)} total`
               : ""}
           </span>

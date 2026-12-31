@@ -27,6 +27,24 @@ export type StateTaxTier = 0 | 5 | 10;
 
 export type StrategyMode = "strategy_a" | "strategy_b";
 
+/** Unit the ledger amounts are entered in — typing `50` means `$50k` by default. */
+export type UnitScale = "thousands" | "dollars";
+
+/** One row of the Multi-Account Ledger (never leaves the device). */
+export interface AccountEntry {
+  id: string;
+  name: string;
+  taxType: AccountKey; // "roth" | "traditional" | "taxable"
+  /** Broad ETFs / stocks, in the current unitScale. */
+  equity: number;
+  /** Cash / T-Bills / Money Market, in the current unitScale. */
+  cash: number;
+  /** Company single-stock RSUs, in the current unitScale. */
+  rsu: number;
+  /** e.g. an off-limits Emergency Fund — excluded from investable math. */
+  excludeFromInvestable?: boolean;
+}
+
 /** One account's local-only inputs (never leaves the device). */
 export interface AccountSlice {
   /** % of investable portfolio — used in "percent" mode. */
@@ -56,6 +74,12 @@ export interface LocalPortfolioState {
   /** Optional company RSU ticker, e.g. "AAPL" (public data only). */
   rsuSymbol: string;
   singleStockCapPct: number;
+  /** Ledger unit: thousands ($k, default) or exact dollars. */
+  unitScale: UnitScale;
+  /** When true the UI masks raw $ / $k figures and shows % only. */
+  hideAmounts: boolean;
+  /** Multi-Account Ledger — the primary input whenever it is non-empty. */
+  accounts: AccountEntry[];
   roth: AccountSlice;
   traditional: AccountSlice;
   taxable: AccountSlice;
@@ -80,7 +104,135 @@ export const DEFAULT_ACCOUNT_SLICE: AccountSlice = {
   rsuPct: 0,
 };
 
+let accountIdCounter = 0;
+
+/** Collision-safe id for ledger rows (same style as RSU lot ids). */
+export function newAccountId(): string {
+  accountIdCounter += 1;
+  return `acct-${Date.now().toString(36)}-${accountIdCounter}`;
+}
+
+/** Starter ledger in $k — comfortable rough amounts, fully editable. */
+export function defaultAccountEntries(): AccountEntry[] {
+  return [
+    {
+      id: newAccountId(),
+      name: "Roth 401(k)",
+      taxType: "roth",
+      equity: 10,
+      cash: 30,
+      rsu: 0,
+    },
+    {
+      id: newAccountId(),
+      name: "Traditional 401(k)",
+      taxType: "traditional",
+      equity: 25,
+      cash: 0,
+      rsu: 0,
+    },
+    {
+      id: newAccountId(),
+      name: "Taxable Brokerage",
+      taxType: "taxable",
+      equity: 15,
+      cash: 15,
+      rsu: 0,
+    },
+    {
+      id: newAccountId(),
+      name: "Emergency T-Bills",
+      taxType: "taxable",
+      equity: 0,
+      cash: 15,
+      rsu: 0,
+      excludeFromInvestable: true,
+    },
+  ];
+}
+
+// ---------- multi-account ledger roll-up ----------
+
+export interface AccountRollup {
+  /** Exact-dollar slices per tax bucket, ready to feed the plan math. */
+  slices: Record<AccountKey, AccountSlice>;
+  /** Sum of every excludeFromInvestable row (Emergency Fund), in dollars. */
+  emergencyTotalDollars: number;
+  /** Sum of all non-excluded rows, in dollars. */
+  investableTotalDollars: number;
+}
+
+/**
+ * Automatic roll-up of the Multi-Account Ledger into the three tax buckets:
+ * multiplies every amount by 1000 ($k) or 1 (exact $), separates
+ * `excludeFromInvestable` rows into `emergencyTotalDollars`, and sums the
+ * rest by `taxType` into exact dollar balances + internal mixes + portfolio
+ * share percentages. Zero manual summing needed anywhere in the UI.
+ */
+export function rollupAccountsToSlices(
+  accounts: AccountEntry[],
+  unitScale: UnitScale,
+): AccountRollup {
+  const factor = unitScale === "thousands" ? 1000 : 1;
+  const buckets: Record<AccountKey, { equity: number; cash: number; rsu: number }> =
+    {
+      roth: { equity: 0, cash: 0, rsu: 0 },
+      traditional: { equity: 0, cash: 0, rsu: 0 },
+      taxable: { equity: 0, cash: 0, rsu: 0 },
+    };
+  let emergencyTotalDollars = 0;
+
+  for (const entry of accounts) {
+    const equity = Math.max(0, Number.isFinite(entry.equity) ? entry.equity : 0) * factor;
+    const cash = Math.max(0, Number.isFinite(entry.cash) ? entry.cash : 0) * factor;
+    const rsu = Math.max(0, Number.isFinite(entry.rsu) ? entry.rsu : 0) * factor;
+    if (entry.excludeFromInvestable) {
+      emergencyTotalDollars += equity + cash + rsu;
+      continue;
+    }
+    const bucket =
+      entry.taxType === "roth" || entry.taxType === "traditional"
+        ? buckets[entry.taxType]
+        : buckets.taxable;
+    bucket.equity += equity;
+    bucket.cash += cash;
+    bucket.rsu += rsu;
+  }
+
+  const round2 = (x: number) => Math.round(x * 100) / 100;
+  let investableTotalDollars = 0;
+  const slices = {} as Record<AccountKey, AccountSlice>;
+  for (const key of Object.keys(buckets) as AccountKey[]) {
+    const b = buckets[key];
+    const balance = round2(b.equity + b.cash + b.rsu);
+    investableTotalDollars += balance;
+    slices[key] = {
+      sharePct: 0, // filled in below once the total is known
+      balance,
+      equityPct: b.equity,
+      cashPct: b.cash,
+      rsuPct: b.rsu,
+    };
+  }
+  for (const key of Object.keys(slices) as AccountKey[]) {
+    slices[key].sharePct =
+      investableTotalDollars > 0
+        ? round2((slices[key].balance / investableTotalDollars) * 100)
+        : 0;
+  }
+
+  return {
+    slices,
+    emergencyTotalDollars: round2(emergencyTotalDollars),
+    investableTotalDollars: round2(investableTotalDollars),
+  };
+}
+
 export function defaultPortfolioState(): LocalPortfolioState {
+  const accounts = defaultAccountEntries();
+  // Legacy slices stay cleanly derived from the starter ledger so every
+  // consumer (and the JSON export) sees one consistent picture.
+  const rollup = rollupAccountsToSlices(accounts, "thousands");
   return {
     mode: "percent",
     strategyMode: "strategy_a",
@@ -89,21 +241,12 @@ export function defaultPortfolioState(): LocalPortfolioState {
     stateTaxTier: 10,
     rsuSymbol: "",
     singleStockCapPct: 15,
-    roth: { sharePct: 40, balance: 0, equityPct: 25, cashPct: 75, rsuPct: 0 },
-    traditional: {
-      sharePct: 25,
-      balance: 0,
-      equityPct: 100,
-      cashPct: 0,
-      rsuPct: 0,
-    },
-    taxable: {
-      sharePct: 35,
-      balance: 0,
-      equityPct: 34,
-      cashPct: 33,
-      rsuPct: 33,
-    },
+    unitScale: "thousands",
+    hideAmounts: false,
+    accounts,
+    roth: rollup.slices.roth,
+    traditional: rollup.slices.traditional,
+    taxable: rollup.slices.taxable,
   };
 }
 
@@ -276,6 +419,10 @@ export interface PortfolioPlan {
   /** Raw (pre-normalization) sum of the three account shares. */
   weightsSum: number;
   weightsNeedNormalize: boolean;
+  /** Sum of every excludeFromInvestable ledger row (Emergency Fund), $0 without a ledger. */
+  emergencyReserveDollars: number;
+  /** Unit scale the ledger amounts are entered in. */
+  unitScale: UnitScale;
   accounts: AccountPlan[];
   checklist: ChecklistItem[];
 }
@@ -364,20 +511,33 @@ export function computePortfolioPlan(
   const targetEquityPct = targetEquityPctForCoreFloor(effectiveCoreFloor, regime);
 
   // ----- account weights & internal mixes (all normalized, never crash) -----
-  const slices: Record<AccountKey, AccountSlice> = {
-    roth: state.roth,
-    traditional: state.traditional,
-    taxable: state.taxable,
-  };
+  // The Multi-Account Ledger rolls up automatically into the three tax
+  // buckets whenever it is non-empty; legacy percent/dollar slices remain the
+  // fallback for states saved before the ledger existed.
+  const rollup =
+    state.accounts.length > 0
+      ? rollupAccountsToSlices(state.accounts, state.unitScale)
+      : null;
+  const slices: Record<AccountKey, AccountSlice> = rollup
+    ? rollup.slices
+    : {
+        roth: state.roth,
+        traditional: state.traditional,
+        taxable: state.taxable,
+      };
+  // The ledger always carries real dollar balances, so it behaves like dollars
+  // mode regardless of the legacy `mode` field.
+  const dollarsMode = state.mode === "dollars" || rollup != null;
   const keys: AccountKey[] = ["roth", "traditional", "taxable"];
-  const rawWeights = keys.map((k) => accountWeight(state, slices[k]));
+  const rawWeights = rollup
+    ? keys.map((k) => rollup.slices[k].balance)
+    : keys.map((k) => accountWeight(state, slices[k]));
   const weightsSum = rawWeights.reduce((a, b) => a + b, 0);
   const weightBase = weightsSum > 0 ? weightsSum : null;
 
-  const totalBalance =
-    state.mode === "dollars"
-      ? keys.reduce((sum, k) => sum + Math.max(0, slices[k].balance), 0)
-      : 0;
+  const totalBalance = dollarsMode
+    ? keys.reduce((sum, k) => sum + Math.max(0, slices[k].balance), 0)
+    : 0;
 
   let totalEquityPct = 0;
   let totalCashPct = 0;
@@ -392,7 +552,7 @@ export function computePortfolioPlan(
     totalCashPct += (weight / 100) * mix.cashPct;
     totalRsuPct += (weight / 100) * mix.rsuPct;
 
-    const dollars = state.mode === "dollars" ? Math.max(0, slice.balance) : null;
+    const dollars = dollarsMode ? Math.max(0, slice.balance) : null;
     return {
       key,
       label: ACCOUNT_LABELS[key],
@@ -674,7 +834,9 @@ export function computePortfolioPlan(
     etfOnlyGapPct: targetEquityPct - totalEquityPct,
     weightsSum,
     weightsNeedNormalize:
-      state.mode === "percent" && Math.abs(weightsSum - 100) > 0.5,
+      !dollarsMode && Math.abs(weightsSum - 100) > 0.5,
+    emergencyReserveDollars: rollup ? rollup.emergencyTotalDollars : 0,
+    unitScale: state.unitScale,
     accounts,
     checklist,
   };
@@ -887,6 +1049,64 @@ function isStrategyMode(v: unknown): v is StrategyMode {
   return v === "strategy_a" || v === "strategy_b";
 }
 
+function isUnitScale(v: unknown): v is UnitScale {
+  return v === "thousands" || v === "dollars";
+}
+
+function sanitizeAccountEntry(raw: unknown): AccountEntry | null {
+  if (raw == null || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const name =
+    typeof o.name === "string" && o.name.trim() !== ""
+      ? o.name.trim().slice(0, 60)
+      : "";
+  if (!name) return null;
+  const taxType: AccountKey =
+    o.taxType === "roth" || o.taxType === "traditional" || o.taxType === "taxable"
+      ? o.taxType
+      : "taxable";
+  return {
+    id: typeof o.id === "string" && o.id !== "" ? o.id : newAccountId(),
+    name,
+    taxType,
+    equity: clampNum(o.equity, 0, 1e9, 0),
+    cash: clampNum(o.cash, 0, 1e9, 0),
+    rsu: clampNum(o.rsu, 0, 1e9, 0),
+    excludeFromInvestable: o.excludeFromInvestable === true,
+  };
+}
+
+/**
+ * Backward-compatible migration: an old payload without an `accounts` array
+ * gets a ledger synthesized from its legacy roth/traditional/taxable slices so
+ * existing users lose nothing. Dollar-mode balances convert exactly to $k;
+ * percent-mode shares map 1:1 onto $k, preserving the user's ratios.
+ */
+function synthesizeAccountsFromSlices(
+  slices: Record<AccountKey, AccountSlice>,
+  mode: InputMode,
+): AccountEntry[] {
+  const round2 = (x: number) => Math.round(x * 100) / 100;
+  const entries: AccountEntry[] = [];
+  for (const key of Object.keys(slices) as AccountKey[]) {
+    const slice = slices[key];
+    const totalK =
+      mode === "dollars" && slice.balance > 0
+        ? slice.balance / 1000
+        : Math.max(0, slice.sharePct);
+    if (totalK <= 0) continue;
+    entries.push({
+      id: newAccountId(),
+      name: ACCOUNT_LABELS[key],
+      taxType: key,
+      equity: round2(totalK * (slice.equityPct / 100)),
+      cash: round2(totalK * (slice.cashPct / 100)),
+      rsu: round2(totalK * (slice.rsuPct / 100)),
+    });
+  }
+  return entries;
+}
+
 const FEDERAL_BRACKETS: FederalBracket[] = [12, 22, 24, 32, 35, 37];
 const STATE_TIERS: StateTaxTier[] = [0, 5, 10];
 
@@ -932,6 +1152,23 @@ export function sanitizePortfolioState(raw: unknown): LocalPortfolioState {
       100,
       d.singleStockCapPct,
     ),
+    unitScale: isUnitScale(o.unitScale) ? o.unitScale : d.unitScale,
+    hideAmounts: o.hideAmounts === true,
+    accounts: Array.isArray(o.accounts)
+      ? (o.accounts
+          .map(sanitizeAccountEntry)
+          .filter((a): a is AccountEntry => a != null))
+      : (() => {
+          // Legacy payload with no ledger: synthesize one from the old slices.
+          const roth = sanitizeSlice(o.roth, d.roth);
+          const traditional = sanitizeSlice(o.traditional, d.traditional);
+          const taxable = sanitizeSlice(o.taxable, d.taxable);
+          const migrated = synthesizeAccountsFromSlices(
+            { roth, traditional, taxable },
+            isInputMode(o.mode) ? o.mode : d.mode,
+          );
+          return migrated.length > 0 ? migrated : defaultAccountEntries();
+        })(),
     roth: sanitizeSlice(o.roth, d.roth),
     traditional: sanitizeSlice(o.traditional, d.traditional),
     taxable: sanitizeSlice(o.taxable, d.taxable),
