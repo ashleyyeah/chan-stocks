@@ -420,7 +420,7 @@ class _ChanStructureTracker:
     metrics read it through the same clamp/NaN-filter as the reference engine.
     """
 
-    def __init__(self, macd_hist: list[float], min_merged_gap: int = 4) -> None:
+    def __init__(self, macd_hist: list[float], min_merged_gap: int = 3) -> None:
         self.macd_hist = macd_hist
         self.min_merged_gap = min_merged_gap
         self.merged: list[MergedBar] = []

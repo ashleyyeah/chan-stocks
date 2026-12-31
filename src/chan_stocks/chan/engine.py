@@ -163,15 +163,16 @@ def _stroke_macd_metrics(
 def build_strokes(
     fractals: list[Fractal],
     macd_hist: np.ndarray,
-    min_merged_gap: int = 4,
+    min_merged_gap: int = 3,
     merged_bars: list[MergedBar] | None = None,
 ) -> list[Stroke]:
-    """Construct alternating Chan Theory strokes (笔) from fractals.
+    """Construct alternating Chan Theory strokes (新笔, Lesson 77) from fractals.
 
-    When `merged_bars` is provided, enforces the Lesson 77 strict extreme rule:
-    a down-stroke cannot end at a bottom fractal if an intermediate merged bar
-    between the start top and candidate bottom traded strictly lower (and
-    symmetrically for an up-stroke and its start bottom -> candidate top span).
+    Uses the Lesson 77 New-Stroke spacing (`min_merged_gap=3`, i.e. at least 4
+    merged bars from start pivot to end pivot) paired with the strict extreme
+    rule when `merged_bars` is provided: a down-stroke cannot end at a bottom
+    fractal if an intermediate merged bar between the start top and candidate
+    bottom traded strictly lower (and symmetrically for an up-stroke).
     """
     if len(fractals) < 2:
         return []
