@@ -79,7 +79,7 @@ export default function RsuUnwindTool() {
     tier: StateTaxTier;
   }>({ bracket: 32, tier: 10 });
 
-  const [ticker, setTicker] = useState("UBER");
+  const [ticker, setTicker] = useState("");
   useEffect(() => {
     if (!hydrated) return;
     const planner = loadPortfolioState();
@@ -87,7 +87,9 @@ export default function RsuUnwindTool() {
       bracket: planner.federalBracket,
       tier: planner.stateTaxTier,
     });
-    setTicker(planner.rsuSymbol.trim().toUpperCase() || "UBER");
+    const saved = planner.rsuSymbol.trim().toUpperCase();
+    setTicker(saved);
+    if (saved) void fetchStructure(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated]);
 
@@ -114,14 +116,7 @@ export default function RsuUnwindTool() {
     }
   }, []);
 
-  // Auto-fetch the default ticker once after hydration.
-  const autoFetchedRef = useRef(false);
-  useEffect(() => {
-    if (!hydrated || autoFetchedRef.current) return;
-    autoFetchedRef.current = true;
-    void fetchStructure(ticker);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated]);
+  // Fetch is triggered by the hydration effect above when a planner ticker is set.
 
   // ---------- pure client-side tax-lot analysis ----------
   const currentPrice = chanAnalysis?.daily_indicators.close ?? null;
@@ -186,7 +181,7 @@ export default function RsuUnwindTool() {
           <input
             className="input mono"
             style={{ width: 110, textTransform: "uppercase" }}
-            placeholder="UBER"
+            placeholder="e.g. AAPL"
             value={ticker}
             onChange={(e) => setTicker(e.target.value.toUpperCase().slice(0, 10))}
           />

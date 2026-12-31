@@ -661,7 +661,7 @@ export default function PortfolioPlanner() {
             <input
               className="input mono"
               style={{ width: 110, textTransform: "uppercase" }}
-              placeholder="UBER"
+              placeholder="e.g. AAPL"
               value={state.rsuSymbol}
               onChange={(e) =>
                 patchState({

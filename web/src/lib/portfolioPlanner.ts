@@ -53,7 +53,7 @@ export interface LocalPortfolioState {
   coreFloorPct: number;
   federalBracket: FederalBracket;
   stateTaxTier: StateTaxTier;
-  /** Optional company RSU ticker, e.g. "UBER" (public data only). */
+  /** Optional company RSU ticker, e.g. "AAPL" (public data only). */
   rsuSymbol: string;
   singleStockCapPct: number;
   roth: AccountSlice;
