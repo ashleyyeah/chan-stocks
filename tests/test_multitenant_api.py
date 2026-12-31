@@ -70,6 +70,14 @@ def test_unauthenticated_requests_rejected_when_auth_required(tmp_path: Path) ->
         resp = anon.get(path)
         assert resp.status_code == 401, f"{path} must require auth, got {resp.status_code}"
 
+    # The encrypted vault endpoints are tenant-scoped too.
+    assert anon.get("/api/vault").status_code == 401
+    assert (
+        anon.put("/api/vault", json={"salt_b64": "eA==", "iv_b64": "eQ==", "ciphertext_b64": "eg=="}).status_code
+        == 401
+    )
+    assert anon.delete("/api/vault").status_code == 401
+
 
 # ----------------------------------------------------------- tenant isolation
 
@@ -160,6 +168,62 @@ def test_alice_and_bob_full_tenant_isolation(tmp_path: Path) -> None:
     alice_subs = alice_client.get("/api/subscriptions").json()["subscriptions"]
     assert [s["id"] for s in alice_subs] == [sub_id]
     assert len(repo.list_subscriptions(alice["id"])) == 1  # Bob's DELETE was a no-op
+
+
+# ------------------------------------------------- encrypted vault (Chunk 21)
+
+
+def test_vault_tenant_isolation_and_validation(tmp_path: Path) -> None:
+    app, repo = _build_app(tmp_path)
+    alice_client = TestClient(app)
+    bob_client = TestClient(app)
+
+    alice = _register(alice_client, "alice@example.com")
+    invite = alice_client.post("/api/admin/invites", json={"max_uses": 1})
+    assert invite.status_code == 201
+    _register(bob_client, "bob@example.com", invite_code=invite.json()["code"])
+
+    blob = {
+        "version": 1,
+        "kdf_iterations": 600000,
+        "salt_b64": "c2FsdC1hbGljZQ==",
+        "iv_b64": "aXYtYWxpY2U=",
+        "ciphertext_b64": "YWxpY2Utb3BhcXVlLWNpcGhlcnRleHQ=",
+    }
+
+    # No vault yet for either tenant.
+    assert alice_client.get("/api/vault").json() == {"exists": False, "vault": None}
+
+    put = alice_client.put("/api/vault", json=blob)
+    assert put.status_code == 200, put.text
+    body = put.json()
+    assert body["exists"] is True
+    assert body["vault"]["ciphertext_b64"] == blob["ciphertext_b64"]
+    assert body["vault"]["kdf_iterations"] == 600000
+    assert body["vault"]["updated_at"]
+    assert len(repo.get_encrypted_vault(alice["id"]).ciphertext_b64) > 0
+
+    # Alice's ciphertext is invisible to Bob: he simply has no vault.
+    assert bob_client.get("/api/vault").json() == {"exists": False, "vault": None}
+
+    # Bob's DELETE cannot touch Alice's vault...
+    assert bob_client.delete("/api/vault").json() == {"deleted": False}
+    assert alice_client.get("/api/vault").json()["exists"] is True
+
+    # ...and the API rejects weak KDF params and oversized ciphertexts.
+    bad_kdf = alice_client.put("/api/vault", json={**blob, "kdf_iterations": 99_999})
+    assert bad_kdf.status_code == 400
+    too_big = alice_client.put(
+        "/api/vault", json={**blob, "ciphertext_b64": "eA==" * 256_001}
+    )
+    assert too_big.status_code == 400
+    bad_version = alice_client.put("/api/vault", json={**blob, "version": 2})
+    assert bad_version.status_code == 400
+
+    # Alice's vault survived the rejected writes; she can delete her own.
+    assert alice_client.get("/api/vault").json()["exists"] is True
+    assert alice_client.delete("/api/vault").json() == {"deleted": True}
+    assert alice_client.get("/api/vault").json() == {"exists": False, "vault": None}
 
 
 # ------------------------------------------------------- 1-click unsubscribe

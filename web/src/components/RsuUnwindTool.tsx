@@ -26,6 +26,7 @@ import {
   analyzeRsuLots,
   loadPortfolioState,
   loadRsuLots,
+  LOCAL_PORTFOLIO_CHANGE_EVENT,
   macroRegimeLabel,
   newRsuLotId,
   RSU_LOT_BUCKET_LABEL,
@@ -126,6 +127,25 @@ export default function RsuUnwindTool() {
   }, []);
 
   // Fetch is triggered by the hydration effect above when a planner ticker is set.
+
+  // Refresh immediately when the planner restores a JSON export or an
+  // encrypted vault, so the lot table updates without a page reload.
+  useEffect(() => {
+    const onChange = () => {
+      setLots(loadRsuLots());
+      const planner = loadPortfolioState();
+      setTaxInputs({
+        bracket: planner.federalBracket,
+        tier: planner.stateTaxTier,
+      });
+      const saved = planner.rsuSymbol.trim().toUpperCase();
+      setTicker(saved);
+      if (saved) void fetchStructure(saved);
+    };
+    window.addEventListener(LOCAL_PORTFOLIO_CHANGE_EVENT, onChange);
+    return () =>
+      window.removeEventListener(LOCAL_PORTFOLIO_CHANGE_EVENT, onChange);
+  }, [fetchStructure]);
 
   // ---------- pure client-side tax-lot analysis ----------
   const currentPrice = chanAnalysis?.daily_indicators.close ?? null;

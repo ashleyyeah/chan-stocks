@@ -21,7 +21,13 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from "react";
-import { fetchChanStructure, type TickerAnalysis } from "@/lib/api";
+import {
+  deleteEncryptedVault,
+  fetchChanStructure,
+  fetchEncryptedVault,
+  putEncryptedVault,
+  type TickerAnalysis,
+} from "@/lib/api";
 import { parsePositionsCsv } from "@/lib/csvParser";
 import {
   clearPortfolioState,
@@ -30,11 +36,15 @@ import {
   defaultPortfolioState,
   loadPortfolioState,
   loadRsuLots,
+  LOCAL_PORTFOLIO_CHANGE_EVENT,
   macroRegimeLabel,
   newAccountId,
   regimeTargetsForCoreFloor,
   rollupAccountsToSlices,
+  sanitizePortfolioState,
+  sanitizeRsuLots,
   savePortfolioState,
+  saveRsuLots,
   type AccountEntry,
   type AccountKey,
   type FederalBracket,
@@ -44,6 +54,11 @@ import {
   type StateTaxTier,
   type UnitScale,
 } from "@/lib/portfolioPlanner";
+import {
+  decryptVaultJson,
+  encryptVaultJson,
+  isWebCryptoAvailable,
+} from "@/lib/vaultCrypto";
 
 const CORE_FLOOR_PRESETS: { floor: number; label: string }[] = [
   { floor: 10, label: "Pure Chan (10%)" },
@@ -396,6 +411,195 @@ export default function PortfolioPlanner() {
     // RsuUnwindTool re-reads localStorage when its tab remounts.
   }, []);
 
+  // ---------- local JSON import (100% in-browser, nothing uploaded) ----------
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+
+  const applyImportedJson = useCallback(async (file: File) => {
+    setImportMsg(null);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      setImportMsg({
+        tone: "err",
+        text: "That file isn't valid JSON — please try again.",
+      });
+      return;
+    }
+    const root =
+      parsed != null && typeof parsed === "object"
+        ? (parsed as Record<string, unknown>)
+        : {};
+    // Accept the Export JSON shape ({ portfolio, rsu_lots }) or a bare planner state.
+    const portfolioSource = root.portfolio ?? root.portfolioState ?? parsed;
+    const lotsSource = root.rsuLots ?? root.rsu_lots;
+    const nextState = sanitizePortfolioState(portfolioSource);
+    savePortfolioState(nextState);
+    setState(nextState);
+    let lotCount: number | null = null;
+    if (Array.isArray(lotsSource)) {
+      const lots = sanitizeRsuLots(lotsSource);
+      saveRsuLots(lots);
+      lotCount = lots.length;
+    }
+    window.dispatchEvent(new Event(LOCAL_PORTFOLIO_CHANGE_EVENT));
+    setImportMsg({
+      tone: "ok",
+      text:
+        lotCount == null
+          ? `Imported ${file.name} — planner state restored locally.`
+          : `Imported ${file.name} — planner & ${lotCount} RSU lot${
+              lotCount === 1 ? "" : "s"
+            } restored locally.`,
+    });
+  }, []);
+
+  const onJsonFileInputChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) void applyImportedJson(file);
+      e.target.value = ""; // allow re-importing the same file later
+    },
+    [applyImportedJson],
+  );
+
+  // ---------- zero-knowledge encrypted vault sync (Chunk 21) ----------
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultExists, setVaultExists] = useState(false);
+  const [vaultUpdatedAt, setVaultUpdatedAt] = useState<string | null>(null);
+  // The passphrase lives ONLY in React state — never localStorage/sessionStorage,
+  // and it is cleared whenever the drawer locks or closes.
+  const [vaultPassphrase, setVaultPassphrase] = useState("");
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [vaultMsg, setVaultMsg] = useState<ImportMessage | null>(null);
+  const [confirmVaultDelete, setConfirmVaultDelete] = useState(false);
+
+  // Quietly cue "cloud backup exists" on mount; fail silently when offline,
+  // unauthenticated, or the backend is unreachable.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchEncryptedVault();
+        if (cancelled) return;
+        setVaultExists(res.exists);
+        setVaultUpdatedAt(res.vault?.updated_at ?? null);
+      } catch {
+        // No vault cue — stay silent.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const closeVaultDrawer = useCallback(() => {
+    setVaultOpen(false);
+    setVaultPassphrase(""); // Lock: drop the passphrase from React state.
+    setVaultMsg(null);
+    setConfirmVaultDelete(false);
+  }, []);
+
+  const onVaultEncryptSave = useCallback(async () => {
+    setVaultBusy(true);
+    setVaultMsg(null);
+    try {
+      // Encryption happens entirely here in the browser before any network call.
+      const blob = await encryptVaultJson(
+        {
+          exportedAt: new Date().toISOString(),
+          portfolio: state,
+          rsuLots: loadRsuLots(),
+        },
+        vaultPassphrase,
+      );
+      const res = await putEncryptedVault(blob);
+      setVaultExists(res.exists);
+      setVaultUpdatedAt(res.vault?.updated_at ?? null);
+      setVaultPassphrase("");
+      setVaultMsg({
+        tone: "ok",
+        text: "Vault encrypted in your browser and saved — the server only holds ciphertext.",
+      });
+    } catch (err) {
+      setVaultMsg({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Vault save failed.",
+      });
+    } finally {
+      setVaultBusy(false);
+    }
+  }, [state, vaultPassphrase]);
+
+  const onVaultUnlockRestore = useCallback(async () => {
+    setVaultBusy(true);
+    setVaultMsg(null);
+    try {
+      const res = await fetchEncryptedVault();
+      if (!res.exists || !res.vault) {
+        throw new Error("No encrypted vault found on the server.");
+      }
+      const payload = await decryptVaultJson<{
+        portfolio?: unknown;
+        rsuLots?: unknown;
+      }>(res.vault, vaultPassphrase);
+      let applied = false;
+      if (payload.portfolio != null) {
+        const nextState = sanitizePortfolioState(payload.portfolio);
+        savePortfolioState(nextState);
+        setState(nextState);
+        applied = true;
+      }
+      if (Array.isArray(payload.rsuLots)) {
+        const lots = sanitizeRsuLots(payload.rsuLots);
+        saveRsuLots(lots);
+        applied = true;
+      }
+      setVaultExists(true);
+      setVaultUpdatedAt(res.vault.updated_at);
+      setVaultPassphrase("");
+      if (applied) {
+        window.dispatchEvent(new Event(LOCAL_PORTFOLIO_CHANGE_EVENT));
+      }
+      setVaultMsg({
+        tone: "ok",
+        text: applied
+          ? "Vault unlocked — planner & RSU lots restored locally."
+          : "Vault unlocked, but it contained no planner data.",
+      });
+    } catch (err) {
+      setVaultMsg({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Vault restore failed.",
+      });
+    } finally {
+      setVaultBusy(false);
+    }
+  }, [vaultPassphrase]);
+
+  const onVaultDelete = useCallback(async () => {
+    setVaultBusy(true);
+    setVaultMsg(null);
+    try {
+      await deleteEncryptedVault();
+      setVaultExists(false);
+      setVaultUpdatedAt(null);
+      setConfirmVaultDelete(false);
+      setVaultPassphrase("");
+      setVaultMsg({
+        tone: "ok",
+        text: "Encrypted backup deleted from the server.",
+      });
+    } catch (err) {
+      setVaultMsg({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Vault delete failed.",
+      });
+    } finally {
+      setVaultBusy(false);
+    }
+  }, []);
+
   // ---------- render ----------
   const equityWidth = Math.max(0, Math.min(100, plan.totalEquityPct));
   const cashWidth = Math.max(0, Math.min(100 - equityWidth, plan.totalCashPct));
@@ -514,8 +718,54 @@ export default function PortfolioPlanner() {
 
           <span className="header-spacer" />
 
+          <input
+            ref={jsonInputRef}
+            type="file"
+            accept=".json,application/json"
+            style={{ display: "none" }}
+            onChange={onJsonFileInputChange}
+            aria-label="Import local JSON export"
+          />
+          <button className="btn" onClick={() => jsonInputRef.current?.click()}>
+            Import JSON
+          </button>
           <button className="btn" onClick={onExportJson}>
             Export JSON
+          </button>
+          <button
+            className="btn"
+            aria-expanded={vaultOpen}
+            title={
+              vaultExists
+                ? "Encrypted cloud backup exists — open vault sync"
+                : "Optional encrypted cloud backup (zero-knowledge)"
+            }
+            onClick={() => {
+              setVaultMsg(null);
+              setConfirmVaultDelete(false);
+              setVaultOpen((v) => !v);
+            }}
+          >
+            <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+              Sync Vault
+              {vaultExists && (
+                <>
+                  <span
+                    aria-hidden
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 4,
+                      background: "var(--up)",
+                      display: "inline-block",
+                    }}
+                  />
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    Synced
+                  </span>
+                </>
+              )}
+            </span>
           </button>
           {confirmClear ? (
             <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
@@ -540,6 +790,126 @@ export default function PortfolioPlanner() {
           )}
         </div>
       </div>
+
+      {/* ============ encrypted vault drawer (Chunk 21, zero-knowledge) ============ */}
+      {vaultOpen && (
+        <div className="card" style={{ padding: "12px 14px" }}>
+          <div
+            className="row"
+            style={{ gap: 8, justifyContent: "space-between", flexWrap: "wrap" }}
+          >
+            <span style={{ fontSize: 13.5, fontWeight: 700 }}>
+              Encrypted Vault Sync
+            </span>
+            {vaultExists && (
+              <span className="badge neutral mono" style={{ fontSize: 11 }}>
+                Cloud backup{vaultUpdatedAt ? ` · ${vaultUpdatedAt.slice(0, 10)}` : ""}
+              </span>
+            )}
+          </div>
+          <p className="muted" style={{ fontSize: 12, margin: "6px 0 10px" }}>
+            Optional encrypted backup — encrypted in your browser with your
+            passphrase before saving.
+          </p>
+          {!isWebCryptoAvailable() && (
+            <p style={{ color: "var(--down)", fontSize: 12.5, marginBottom: 10 }}>
+              This browser has no Web Crypto support — vault sync is unavailable
+              here.
+            </p>
+          )}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void onVaultEncryptSave();
+            }}
+            className="stack"
+            style={{ gap: 10 }}
+          >
+            <input
+              className="input"
+              type="password"
+              name="vault-passphrase"
+              autoComplete="current-password"
+              placeholder="Passphrase (min 8 chars)"
+              value={vaultPassphrase}
+              onChange={(e) => setVaultPassphrase(e.target.value)}
+              style={{ maxWidth: 320 }}
+              aria-label="Vault passphrase"
+            />
+            <div
+              className="row"
+              style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}
+            >
+              <button
+                className="btn primary"
+                type="submit"
+                disabled={vaultBusy || !isWebCryptoAvailable()}
+              >
+                {vaultBusy ? "Working…" : "Encrypt & Save"}
+              </button>
+              {vaultExists && (
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={vaultBusy}
+                  onClick={() => void onVaultUnlockRestore()}
+                >
+                  Unlock &amp; Restore
+                </button>
+              )}
+              {vaultExists &&
+                (confirmVaultDelete ? (
+                  <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      Delete the cloud backup?
+                    </span>
+                    <button
+                      className="btn"
+                      type="button"
+                      style={{ color: "var(--down)", whiteSpace: "nowrap" }}
+                      disabled={vaultBusy}
+                      onClick={() => void onVaultDelete()}
+                    >
+                      Yes, delete
+                    </button>
+                    <button
+                      className="btn"
+                      type="button"
+                      onClick={() => setConfirmVaultDelete(false)}
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={vaultBusy}
+                    onClick={() => setConfirmVaultDelete(true)}
+                  >
+                    Delete Backup
+                  </button>
+                ))}
+              <span className="header-spacer" />
+              <button className="btn" type="button" onClick={closeVaultDrawer}>
+                Close / Lock
+              </button>
+            </div>
+            {vaultMsg && (
+              <span
+                role="status"
+                style={{
+                  fontSize: 12.5,
+                  color:
+                    vaultMsg.tone === "err" ? "var(--down)" : "var(--accent)",
+                }}
+              >
+                {vaultMsg.text}
+              </span>
+            )}
+          </form>
+        </div>
+      )}
 
       {/* ================= controls ================= */}
       <div className="card">

@@ -24,6 +24,7 @@ EXPECTED_TABLES = {
     "user_chartlists",
     "user_reports",
     "email_subscriptions",
+    "user_encrypted_vaults",
 }
 
 
@@ -261,6 +262,82 @@ def test_one_click_unsubscribe(tmp_path):
     assert repo.disable_by_unsubscribe_token("bogus-token") is False
     assert repo.disable_by_unsubscribe_token(sub.unsubscribe_token) is False
     assert [s for s in repo.list_active_subscriptions() if s.id == sub.id] == []
+
+
+# ------------------------------------------------------ encrypted vault
+
+
+def test_encrypted_vault_upsert_get_delete(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    user = repo.create_user(email="vault@example.com")
+
+    assert repo.get_encrypted_vault(user.id) is None
+
+    saved = repo.upsert_encrypted_vault(
+        user.id,
+        version=1,
+        kdf_iterations=600000,
+        salt_b64="c2FsdC1vbmU=",
+        iv_b64="aXYtb25l",
+        ciphertext_b64="eW9wZS1jaXBoZXJ0ZXh0",
+    )
+    assert saved.version == 1
+    assert saved.kdf_iterations == 600000
+
+    fetched = repo.get_encrypted_vault(user.id)
+    assert fetched is not None
+    assert fetched.ciphertext_b64 == "eW9wZS1jaXBoZXJ0ZXh0"
+    assert fetched.updated_at is not None
+
+    # Upsert replaces the blob in place (still exactly one row per user).
+    repo.upsert_encrypted_vault(
+        user.id,
+        version=1,
+        kdf_iterations=700000,
+        salt_b64="c2FsdC10d28=",
+        iv_b64="aXYtdHdv",
+        ciphertext_b64="bmV3LWNpcGhlcnRleHQ=",
+    )
+    refreshed = repo.get_encrypted_vault(user.id)
+    assert refreshed.kdf_iterations == 700000
+    assert refreshed.salt_b64 == "c2FsdC10d28="
+    assert refreshed.ciphertext_b64 == "bmV3LWNpcGhlcnRleHQ="
+
+    assert repo.delete_encrypted_vault(user.id) is True
+    assert repo.get_encrypted_vault(user.id) is None
+    assert repo.delete_encrypted_vault(user.id) is False  # already gone
+
+
+def test_encrypted_vault_tenant_isolation_and_cascade(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    alice = repo.create_user(email="alice-vault@example.com")
+    bob = repo.create_user(email="bob-vault@example.com")
+
+    repo.upsert_encrypted_vault(
+        alice.id,
+        version=1,
+        kdf_iterations=600000,
+        salt_b64="YWxpY2U=",
+        iv_b64="aXY=",
+        ciphertext_b64="YWxpY2Utb3BhcXVl",
+    )
+    repo.upsert_encrypted_vault(
+        bob.id,
+        version=1,
+        kdf_iterations=600000,
+        salt_b64="Ym9i",
+        iv_b64="aXY=",
+        ciphertext_b64="Ym9iLW9wYXF1ZQ==",
+    )
+
+    # Each user sees only their own blob.
+    assert repo.get_encrypted_vault(alice.id).ciphertext_b64 == "YWxpY2Utb3BhcXVl"
+    assert repo.get_encrypted_vault(bob.id).ciphertext_b64 == "Ym9iLW9wYXF1ZQ=="
+
+    # Deleting a user cascades their vault row away; the other tenant is untouched.
+    assert repo.delete_user(alice.id) is True
+    assert repo.get_encrypted_vault(alice.id) is None
+    assert repo.get_encrypted_vault(bob.id) is not None
 
 
 # ------------------------------------------------------------- bootstrap

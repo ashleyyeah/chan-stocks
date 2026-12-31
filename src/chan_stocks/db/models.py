@@ -171,4 +171,27 @@ class EmailSubscription(Base):
     schedule_time: Mapped[str] = mapped_column(String(16), nullable=False, default="07:00")  # ET weekday
     unsubscribe_token: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class UserEncryptedVault(Base):
+    """Zero-knowledge client-side encrypted vault blob (Chunk 21).
+
+    The server only ever stores opaque base64 metadata + ciphertext produced
+    by the browser's Web Crypto API (PBKDF2-SHA256 → AES-256-GCM). No plaintext,
+    passphrase, or key material is ever persisted here. One row per user.
+    """
+
+    __tablename__ = "user_encrypted_vaults"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    kdf_iterations: Mapped[int] = mapped_column(Integer, nullable=False, default=600000)
+    salt_b64: Mapped[str] = mapped_column(String(128), nullable=False)
+    iv_b64: Mapped[str] = mapped_column(String(64), nullable=False)
+    ciphertext_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

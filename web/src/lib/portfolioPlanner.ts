@@ -17,6 +17,13 @@ import type { MacroRegime, TickerAnalysis } from "@/lib/api";
 export const PORTFOLIO_STORAGE_KEY = "chan-local-portfolio-v1";
 export const RSU_LOTS_STORAGE_KEY = "chan-local-rsu-lots-v1";
 
+/**
+ * Fired on `window` whenever local portfolio/RSU data is replaced wholesale
+ * (JSON import or encrypted-vault restore), so sibling tools like the RSU
+ * Unwind table refresh without a page reload.
+ */
+export const LOCAL_PORTFOLIO_CHANGE_EVENT = "chan-local-portfolio-change";
+
 export type InputMode = "percent" | "dollars";
 
 /** US federal ordinary-income marginal brackets relevant to capital gains. */
@@ -1238,12 +1245,19 @@ export function loadRsuLots(): RsuLot[] {
   try {
     const raw = window.localStorage.getItem(RSU_LOTS_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map(sanitizeRsuLot).filter((l): l is RsuLot => l != null);
+    return sanitizeRsuLots(JSON.parse(raw));
   } catch {
     return [];
   }
+}
+
+/**
+ * Sanitize an arbitrary unknown value (e.g. imported JSON or a decrypted
+ * vault payload) into a list of valid RSU lots, dropping invalid entries.
+ */
+export function sanitizeRsuLots(raw: unknown): RsuLot[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map(sanitizeRsuLot).filter((l): l is RsuLot => l != null);
 }
 
 export function saveRsuLots(lots: RsuLot[]): void {

@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 import pandas as pd
 import yfinance as yf
@@ -39,7 +39,13 @@ from chan_stocks.data import (
 from chan_stocks.data.base import StoredTimeframe
 from chan_stocks.data.chartlists import ChartList, ChartListStore
 from chan_stocks.db.engine import create_db_engine, create_session_factory, init_db
-from chan_stocks.db.models import EmailSubscription, User, UserChartList, UserSettings
+from chan_stocks.db.models import (
+    EmailSubscription,
+    User,
+    UserChartList,
+    UserEncryptedVault,
+    UserSettings,
+)
 from chan_stocks.db.repository import LOCAL_DEFAULT_USER_EMAIL, AppRepository
 from chan_stocks.indicators import (
     IndicatorParams,
@@ -132,6 +138,21 @@ class SubscriptionUpsert(BaseModel):
     schedule_time: str = "07:00"
 
 
+class EncryptedVaultUpsert(BaseModel):
+    """Opaque zero-knowledge vault blob (Chunk 21).
+
+    Produced entirely in the browser via Web Crypto (PBKDF2-SHA256 → AES-256-
+    GCM); the server never sees the passphrase, key, or plaintext — only these
+    base64 fields, stored strictly scoped to the authenticated user.
+    """
+
+    version: int = 1
+    kdf_iterations: int = 600000
+    salt_b64: str
+    iv_b64: str
+    ciphertext_b64: str
+
+
 def _serialize_chartlist(c: UserChartList) -> dict:
     return {
         "name": c.name,
@@ -152,6 +173,18 @@ def _serialize_settings(s: UserSettings) -> dict:
         "theme": s.theme,
         "indicator_settings": s.indicator_settings,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+    }
+
+
+def _serialize_vault(v: UserEncryptedVault) -> dict[str, Any]:
+    """Opaque vault metadata for authenticated responses; never contains plaintext."""
+    return {
+        "version": v.version,
+        "kdf_iterations": v.kdf_iterations,
+        "salt_b64": v.salt_b64,
+        "iv_b64": v.iv_b64,
+        "ciphertext_b64": v.ciphertext_b64,
+        "updated_at": v.updated_at.isoformat() if v.updated_at else None,
     }
 
 
@@ -1098,6 +1131,58 @@ def create_app(
             "<p>You have been unsubscribed from Chan Stocks Morning Reports.</p>",
             status_code=200,
         )
+
+    # --------------------- zero-knowledge encrypted vault (Chunk 21)
+
+    @app.get("/api/vault")
+    def get_vault(current_user: User = Depends(get_current_user)) -> dict:
+        """Whether the caller has a cloud vault backup, plus its opaque metadata."""
+        vault = active_repo.get_encrypted_vault(current_user.id)
+        if vault is None:
+            return {"exists": False, "vault": None}
+        return {"exists": True, "vault": _serialize_vault(vault)}
+
+    @app.put("/api/vault")
+    def put_vault(
+        body: EncryptedVaultUpsert,
+        current_user: User = Depends(get_current_user),
+    ) -> dict:
+        if body.version != 1:
+            raise HTTPException(
+                status_code=400, detail="Unsupported vault version — only version 1 is accepted."
+            )
+        if not 100_000 <= body.kdf_iterations <= 5_000_000:
+            raise HTTPException(
+                status_code=400,
+                detail="kdf_iterations must be between 100000 and 5000000.",
+            )
+        if not body.salt_b64.strip() or len(body.salt_b64) > 128:
+            raise HTTPException(
+                status_code=400, detail="salt_b64 must be 1–128 characters."
+            )
+        if not body.iv_b64.strip() or len(body.iv_b64) > 64:
+            raise HTTPException(
+                status_code=400, detail="iv_b64 must be 1–64 characters."
+            )
+        if not body.ciphertext_b64.strip() or len(body.ciphertext_b64) > 512_000:
+            raise HTTPException(
+                status_code=400,
+                detail="ciphertext_b64 must be 1–512000 characters.",
+            )
+        saved = active_repo.upsert_encrypted_vault(
+            current_user.id,
+            version=body.version,
+            kdf_iterations=body.kdf_iterations,
+            salt_b64=body.salt_b64,
+            iv_b64=body.iv_b64,
+            ciphertext_b64=body.ciphertext_b64,
+        )
+        return {"exists": True, "vault": _serialize_vault(saved)}
+
+    @app.delete("/api/vault")
+    def delete_vault(current_user: User = Depends(get_current_user)) -> dict:
+        deleted = active_repo.delete_encrypted_vault(current_user.id)
+        return {"deleted": deleted}
 
     @app.get("/api/symbols/search")
     def search_symbols(q: str = "") -> dict:

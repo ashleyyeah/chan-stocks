@@ -20,6 +20,7 @@ from chan_stocks.db.models import (
     InviteCode,
     User,
     UserChartList,
+    UserEncryptedVault,
     UserReport,
     UserSession,
     UserSettings,
@@ -441,3 +442,43 @@ class AppRepository:
         with self._session_factory() as session:
             stmt = select(EmailSubscription).where(EmailSubscription.enabled.is_(True))
             return list(session.execute(stmt).scalars().all())
+
+    # --------------------------------------------------- encrypted vault (Chunk 21)
+
+    def get_encrypted_vault(self, user_id: str) -> UserEncryptedVault | None:
+        """Fetch the caller's opaque ciphertext blob; ``None`` when no backup exists."""
+        with self._session_factory() as session:
+            return session.get(UserEncryptedVault, user_id)
+
+    def upsert_encrypted_vault(
+        self,
+        user_id: str,
+        *,
+        version: int,
+        kdf_iterations: int,
+        salt_b64: str,
+        iv_b64: str,
+        ciphertext_b64: str,
+    ) -> UserEncryptedVault:
+        """Insert-or-replace the user's single vault row (one blob per user)."""
+        with self._session_factory() as session:
+            vault = session.get(UserEncryptedVault, user_id)
+            if vault is None:
+                vault = UserEncryptedVault(user_id=user_id)
+                session.add(vault)
+            vault.version = version
+            vault.kdf_iterations = kdf_iterations
+            vault.salt_b64 = salt_b64
+            vault.iv_b64 = iv_b64
+            vault.ciphertext_b64 = ciphertext_b64
+            vault.updated_at = utcnow()
+            session.commit()
+            return vault
+
+    def delete_encrypted_vault(self, user_id: str) -> bool:
+        with self._session_factory() as session:
+            result = session.execute(
+                delete(UserEncryptedVault).where(UserEncryptedVault.user_id == user_id)
+            )
+            session.commit()
+            return result.rowcount > 0

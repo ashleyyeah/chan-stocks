@@ -841,3 +841,40 @@ export function searchSymbols(
     `/api/symbols/search${qs}`,
   );
 }
+// ---------- Zero-knowledge encrypted vault (Chunk 21) ----------
+// The server only ever stores/replays opaque base64 ciphertext produced in
+// the browser (see @/lib/vaultCrypto). Nothing here carries plaintext.
+
+export interface EncryptedVaultBlob {
+  version: 1;
+  kdf_iterations: number;
+  salt_b64: string;
+  iv_b64: string;
+  ciphertext_b64: string;
+}
+
+export interface EncryptedVaultRecord extends EncryptedVaultBlob {
+  updated_at: string;
+}
+
+export interface VaultGetResponse {
+  exists: boolean;
+  vault: EncryptedVaultRecord | null;
+}
+
+export function fetchEncryptedVault(): Promise<VaultGetResponse> {
+  return request<VaultGetResponse>("/api/vault");
+}
+
+export function putEncryptedVault(
+  blob: EncryptedVaultBlob,
+): Promise<VaultGetResponse> {
+  return request<VaultGetResponse>("/api/vault", {
+    method: "PUT",
+    body: JSON.stringify(blob),
+  });
+}
+
+export function deleteEncryptedVault(): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>("/api/vault", { method: "DELETE" });
+}
