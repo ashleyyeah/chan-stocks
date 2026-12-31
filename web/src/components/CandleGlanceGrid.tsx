@@ -289,18 +289,28 @@ function GlanceCard({
     }).setData(smaLine);
 
     // Active Zhongshu boundaries for the selected timeframe.
+    // For expanded [L2] boxes, show the full outer [DD, GG] range in purple
+    // so the mini-card reflects the real trading envelope rather than a narrow
+    // inner overlap strip.
     const zs =
       (timeframe === "1Week"
         ? analysis?.weekly_chan
         : analysis?.daily_chan)?.active_zhongshu ?? null;
     if (zs) {
-      for (const [price, title] of [
-        [zs.zg, "ZG"],
-        [zs.zd, "ZD"],
-      ] as const) {
+      const isL2 = zs.upgraded || zs.level >= 2;
+      const lines = isL2
+        ? ([
+            [zs.gg, "GG", "#7c3aed"],
+            [zs.dd, "DD", "#7c3aed"],
+          ] as const)
+        : ([
+            [zs.zg, "ZG", "#2563eb"],
+            [zs.zd, "ZD", "#2563eb"],
+          ] as const);
+      for (const [price, title, color] of lines) {
         candle.createPriceLine({
           price,
-          color: "#2563eb",
+          color,
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: false,
@@ -402,7 +412,9 @@ function GlanceCard({
             ) : null}
             {zs ? (
               <span className="muted mono" style={{ fontSize: 10 }}>
-                ZD {zs.zd.toFixed(1)} – ZG {zs.zg.toFixed(1)}
+                {zs.upgraded || zs.level >= 2
+                  ? `Range ${zs.dd.toFixed(1)} – ${zs.gg.toFixed(1)} [L2]`
+                  : `ZD ${zs.zd.toFixed(1)} – ZG ${zs.zg.toFixed(1)}`}
               </span>
             ) : null}
           </>

@@ -144,9 +144,12 @@ export default function AnalysisSidebar({ analysis }: AnalysisSidebarProps) {
     }
   };
 
-  // 1W Outer GG — only when distinct from the weekly ZG by > 0.1%.
+  // 1W Outer GG / DD — shown when distinct from weekly ZG / ZD by > 0.1%.
   if (weeklyZs && (pivots.weekly_zg == null || !isNear(weeklyZs.gg, pivots.weekly_zg))) {
     pushCandidate({ id: "1w-gg", label: "1W Outer GG", price: weeklyZs.gg });
+  }
+  if (weeklyZs && (pivots.weekly_zd == null || !isNear(weeklyZs.dd, pivots.weekly_zd))) {
+    pushCandidate({ id: "1w-dd", label: "1W Outer DD", price: weeklyZs.dd });
   }
   pushCandidate({
     id: "1w-zg",

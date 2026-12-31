@@ -36,6 +36,7 @@ from chan_stocks.chan import (
 from chan_stocks.chan.engine import (
     _apply_fractal_to_pivots,
     _derive_trend_state,
+    _filter_invalidated_tail,
     _remap_signal_zhongshu_indices,
     expand_l2_zhongshus,
 )
@@ -882,6 +883,9 @@ def _chan_analysis_from_parts(
         else:
             price_vs_zs = "inside_zs"
 
+    divergences, signals = _filter_invalidated_tail(
+        strokes, divergences, signals, developing_stroke
+    )
     latest_signal = signals[-1] if signals else None
     trend_state = _derive_trend_state(strokes, zhongshus, signals, price_vs_zs, latest_close)
 

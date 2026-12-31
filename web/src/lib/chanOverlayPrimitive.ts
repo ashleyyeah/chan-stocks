@@ -39,12 +39,14 @@ export interface ChanOverlayOptions {
   showBoxes: boolean;
   showStrokes: boolean;
   showSignals: boolean;
+  isDark?: boolean;
 }
 
 const DEFAULT_OPTIONS: ChanOverlayOptions = {
   showBoxes: true,
   showStrokes: true,
   showSignals: true,
+  isDark: false,
 };
 
 // ---------- palette ----------
@@ -59,7 +61,8 @@ const ENVELOPE_L1_STROKE = "rgba(59, 130, 246, 0.88)";
 const ENVELOPE_L2_STROKE = "rgba(139, 92, 246, 0.88)";
 const ENVELOPE_L1_FILL = "rgba(59, 130, 246, 0.14)";
 const ENVELOPE_L2_FILL = "rgba(139, 92, 246, 0.15)";
-const STROKE_COLOR = "rgba(71, 85, 105, 0.65)"; // slate
+const STROKE_COLOR_LIGHT = "rgba(71, 85, 105, 0.68)"; // slate on light surface
+const STROKE_COLOR_DARK = "rgba(148, 163, 184, 0.72)"; // legible light slate on dark surface
 const BUY_COLOR = "#15803d";
 const SELL_COLOR = "#b91c1c";
 const EXPANSION_COLOR = "#7c3aed";
@@ -278,14 +281,36 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
     context.rect(0, 0, bitmapWidth, bitmapHeight);
     context.clip();
 
+    // Shared placed-pill rects so signal pills never paint over ZS pills or each other.
+    const placedPills: { x1: number; y1: number; x2: number; y2: number }[] = [];
+
     if (this._options.showBoxes) {
-      this._drawZhongshus(context, chan, toX, toY, hpr, vpr, bitmapWidth, bitmapHeight);
+      this._drawZhongshus(
+        context,
+        chan,
+        toX,
+        toY,
+        hpr,
+        vpr,
+        bitmapWidth,
+        bitmapHeight,
+        placedPills,
+      );
     }
     if (this._options.showStrokes) {
       this._drawStrokes(context, chan, toX, toY, hpr, vpr, bitmapWidth);
     }
     if (this._options.showSignals) {
-      this._drawSignals(context, chan, toX, toY, vpr, bitmapWidth, bitmapHeight);
+      this._drawSignals(
+        context,
+        chan,
+        toX,
+        toY,
+        vpr,
+        bitmapWidth,
+        bitmapHeight,
+        placedPills,
+      );
     }
 
     context.restore();
@@ -311,6 +336,7 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
     vpr: number,
     bitmapWidth: number,
     bitmapHeight: number,
+    placedPills: { x1: number; y1: number; x2: number; y2: number }[],
   ): void {
     const minW = MIN_VISIBLE_WIDTH_CSS_PX * hpr;
 
@@ -388,6 +414,12 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
       context.fillStyle = "#ffffff";
       context.textBaseline = "middle";
       context.fillText(text, labelX + padX, labelY + labelH / 2 + 0.5 * vpr);
+      placedPills.push({
+        x1: labelX,
+        y1: labelY,
+        x2: labelX + labelW,
+        y2: labelY + labelH,
+      });
     }
   }
 
@@ -402,7 +434,9 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
     vpr: number,
     bitmapWidth: number,
   ): void {
-    context.strokeStyle = STROKE_COLOR;
+    context.strokeStyle = this._options.isDark
+      ? STROKE_COLOR_DARK
+      : STROKE_COLOR_LIGHT;
     context.lineWidth = 1.25 * vpr;
     context.setLineDash([3 * hpr, 2 * hpr]);
 
@@ -469,9 +503,53 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
     vpr: number,
     bitmapWidth: number,
     bitmapHeight: number,
+    placedPills: { x1: number; y1: number; x2: number; y2: number }[],
   ): void {
     const fontSize = 9.5 * vpr;
     context.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+
+    const overlapsAny = (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      pad = 2 * vpr,
+    ) =>
+      placedPills.some(
+        (r) =>
+          x1 < r.x2 + pad &&
+          x2 + pad > r.x1 &&
+          y1 < r.y2 + pad &&
+          y2 + pad > r.y1,
+      );
+
+    const resolvePillY = (
+      labelX: number,
+      preferredY: number,
+      labelW: number,
+      labelH: number,
+      stackDown: boolean,
+    ): number => {
+      const minY = 4 * vpr;
+      const maxY = Math.max(minY, bitmapHeight - labelH - 4 * vpr);
+      let y = Math.max(minY, Math.min(preferredY, maxY));
+      const step = labelH + 3 * vpr;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (!overlapsAny(labelX, y, labelX + labelW, y + labelH)) return y;
+        const cand = stackDown ? y + step : y - step;
+        if (cand < minY || cand > maxY) break;
+        y = cand;
+      }
+      // Fallback: try opposite vertical direction if edge-clamped
+      let alt = Math.max(minY, Math.min(preferredY, maxY));
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const cand = stackDown ? alt - step : alt + step;
+        if (cand < minY || cand > maxY) break;
+        alt = cand;
+        if (!overlapsAny(labelX, alt, labelX + labelW, alt + labelH)) return alt;
+      }
+      return y;
+    };
 
     // --- Developing divergence pill badge (背驰预警), if any ---
     const devStroke = chan.developing_stroke;
@@ -488,11 +566,11 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
         const padY = 1.5 * vpr;
         const labelW = context.measureText(text).width + padX * 2;
         const labelH = fontSize + padY * 2;
-        // Top divergence: badge above the price; bottom divergence: below.
-        let labelY = isTop ? devY - labelH - 6 * vpr : devY + 6 * vpr;
-        labelY = Math.max(4 * vpr, Math.min(labelY, bitmapHeight - labelH - 4 * vpr));
         let labelX = devX - labelW / 2;
         labelX = Math.max(2 * vpr, Math.min(labelX, bitmapWidth - labelW - 2 * vpr));
+        // Top divergence: badge above the price; bottom divergence: below.
+        const preferredY = isTop ? devY - labelH - 6 * vpr : devY + 6 * vpr;
+        const labelY = resolvePillY(labelX, preferredY, labelW, labelH, !isTop);
 
         context.fillStyle = color;
         context.beginPath();
@@ -501,6 +579,12 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
         context.fillStyle = "#ffffff";
         context.textBaseline = "middle";
         context.fillText(text, labelX + padX, labelY + labelH / 2 + 0.5 * vpr);
+        placedPills.push({
+          x1: labelX,
+          y1: labelY,
+          x2: labelX + labelW,
+          y2: labelY + labelH,
+        });
       }
     }
 
@@ -529,10 +613,10 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
       const labelH = fontSize + padY * 2;
 
       const isBuy = sig.signal_type === "buy_1" || sig.signal_type === "buy_2" || sig.signal_type === "buy_3";
-      let labelY = isBuy ? y + 6 * vpr : y - labelH - 6 * vpr;
-      labelY = Math.max(4 * vpr, Math.min(labelY, bitmapHeight - labelH - 4 * vpr));
       let labelX = x - labelW / 2;
       labelX = Math.max(2 * vpr, Math.min(labelX, bitmapWidth - labelW - 2 * vpr));
+      const preferredY = isBuy ? y + 6 * vpr : y - labelH - 6 * vpr;
+      const labelY = resolvePillY(labelX, preferredY, labelW, labelH, isBuy);
 
       context.fillStyle = color;
       context.beginPath();
@@ -541,6 +625,12 @@ export class ChanOverlayPrimitive implements ISeriesPrimitive<Time> {
       context.fillStyle = "#ffffff";
       context.textBaseline = "middle";
       context.fillText(text, labelX + padX, labelY + labelH / 2 + 0.5 * vpr);
+      placedPills.push({
+        x1: labelX,
+        y1: labelY,
+        x2: labelX + labelW,
+        y2: labelY + labelH,
+      });
     }
   }
 }

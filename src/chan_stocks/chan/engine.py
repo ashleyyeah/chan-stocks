@@ -780,6 +780,34 @@ def _remap_signal_zhongshu_indices(
     return remapped
 
 
+def _filter_invalidated_tail(
+    strokes: list[Stroke],
+    divergences: list[DivergenceSignal],
+    signals: list[ChanSignal],
+    developing_stroke: DevelopingStroke | None,
+) -> tuple[list[DivergenceSignal], list[ChanSignal]]:
+    """Drop stale divergences/signals pinned to an actively-extending final stroke.
+
+    When `developing_stroke` shares `strokes[-1]`'s direction and start bar,
+    live price has already broken past `strokes[-1]`'s end pivot — so that
+    pivot is not a completed turning point and any `buy_1/sell_1/...` pinned
+    to `strokes[-1]` is causally invalidated.
+    """
+    if not strokes or developing_stroke is None:
+        return divergences, signals
+    last = strokes[-1]
+    extending_last = (
+        developing_stroke.direction == last.direction
+        and developing_stroke.start_raw_index == last.start_raw_index
+    )
+    if not extending_last:
+        return divergences, signals
+
+    clean_divs = [d for d in divergences if d.leaving_stroke_index != last.index]
+    clean_sigs = [s for s in signals if s.stroke_index != last.index]
+    return clean_divs, clean_sigs
+
+
 def _derive_trend_state(
     strokes: list[Stroke],
     zhongshus: list[Zhongshu],
@@ -789,15 +817,27 @@ def _derive_trend_state(
 ) -> Literal["uptrend", "zhongshu_chop", "downtrend"]:
     """Classify structural trend state under Lesson 17/29 (shared by live & backtest).
 
-    Downside-safe Lesson 17/29 refinement: a shallow dip below `ZD` that stays
-    inside `[DD, ZD]` with no `sell_3` on `active_zs` and no descending
-    non-overlapping box pair remains `zhongshu_chop` (consolidation testing
-    support) rather than flipping immediately to `downtrend`. Upside `above_zg`
-    continues to read `uptrend` to preserve bull-trend participation.
+    - Downside-safe Lesson 17/29: a shallow dip inside `[DD, ZD]` with no
+      `sell_3` on `active_zs` and no descending non-overlapping box pair stays
+      `zhongshu_chop` rather than flipping immediately to `downtrend`.
+    - Expanded `[L2]` mid-range guard: an `[L2]` box's inner `ZG` can sit
+      deep inside its wide `[DD, GG]` range, so `ZG < close <= GG` without a
+      post-box `buy_3` stays `zhongshu_chop` rather than falsely reading
+      `uptrend`. Level-1 boxes keep `above_zg -> uptrend`.
     """
     active_zs = zhongshus[-1] if zhongshus else None
     if active_zs is not None:
         if price_vs_zs == "above_zg":
+            if active_zs.level >= 2:
+                has_post_box_buy3 = any(
+                    s.signal_type == "buy_3"
+                    and s.zhongshu_index == active_zs.index
+                    and s.stroke_index > active_zs.end_stroke_index
+                    for s in signals
+                )
+                if latest_close > active_zs.gg or has_post_box_buy3:
+                    return "uptrend"
+                return "zhongshu_chop"
             return "uptrend"
         if price_vs_zs == "below_zd":
             has_active_sell3 = any(
@@ -1227,12 +1267,17 @@ def classify_chan_signals(
             key = ("zhongshu_expansion", curr_zs.end_stroke_index)
             if key not in emitted_signals:
                 emitted_signals.add(key)
+                exp_price = (
+                    strokes[curr_zs.end_stroke_index].end_price
+                    if 0 <= curr_zs.end_stroke_index < len(strokes)
+                    else curr_zs.zg
+                )
                 signals.append(
                     ChanSignal(
                         signal_type="zhongshu_expansion",
                         label="Range Expansion (中枢扩展)",
                         timestamp=curr_zs.end_timestamp,
-                        price=curr_zs.zg,
+                        price=exp_price,
                         stroke_index=curr_zs.end_stroke_index,
                         zhongshu_index=curr_zs.index,
                         details=(
@@ -1321,6 +1366,9 @@ def analyze_chan_structure(
     zhongshus, zs_index_map = expand_l2_zhongshus(l1_zhongshus)
     signals = _remap_signal_zhongshu_indices(l1_signals, zs_index_map)
     developing_stroke = compute_developing_stroke(df, strokes, macd_hist)
+    divergences, signals = _filter_invalidated_tail(
+        strokes, divergences, signals, developing_stroke
+    )
 
     active_zs = zhongshus[-1] if zhongshus else None
     latest_close = float(df["close"].iloc[-1])

@@ -970,3 +970,70 @@ def test_compute_developing_stroke_handles_live_extension() -> None:
     assert dev.direction == "down"
     assert dev.start_price == 110.0
     assert dev.end_price == 95.0
+
+
+def test_filter_invalidated_tail_suppresses_stale_signal_on_extending_stroke() -> None:
+    """When developing_stroke is actively extending strokes[-1] past its pivot,
+    any B1/S1/divergence pinned to strokes[-1] is invalidated and dropped."""
+    from chan_stocks.chan.engine import _filter_invalidated_tail
+    from chan_stocks.models import DevelopingStroke, DivergenceSignal
+
+    last_down = Stroke(
+        index=31, direction="down", start_timestamp="2026-08-28", end_timestamp="2026-10-30",
+        start_raw_index=381, end_raw_index=390, start_price=82.36, end_price=64.04, high=82.36, low=64.04,
+    )
+    extending_dev = DevelopingStroke(
+        direction="down", start_timestamp="2026-08-28", end_timestamp="2027-01-01",
+        start_raw_index=381, end_raw_index=399, start_price=82.36, end_price=58.27, bars_since_pivot=9,
+    )
+    stale_div = DivergenceSignal(
+        kind="bottom_divergence", timestamp="2026-10-30", price=64.04,
+        entering_stroke_index=29, leaving_stroke_index=31,
+        entering_macd_area=3.6, leaving_macd_area=1.4,
+        entering_macd_peak=1.0, leaving_macd_peak=0.5, area_ratio=0.4, peak_ratio=0.5,
+    )
+    stale_b1 = ChanSignal(
+        signal_type="buy_1", label="1st Buy", timestamp="2026-10-30",
+        price=64.04, stroke_index=31, details="stale",
+    )
+    earlier_s2 = ChanSignal(
+        signal_type="sell_2", label="2nd Sell", timestamp="2026-03-20",
+        price=79.23, stroke_index=28, details="valid",
+    )
+    divs, sigs = _filter_invalidated_tail([last_down], [stale_div], [earlier_s2, stale_b1], extending_dev)
+    assert divs == []
+    assert [s.signal_type for s in sigs] == ["sell_2"]
+
+
+def test_l2_mid_range_stays_consolidation_and_exp_anchors_to_candle() -> None:
+    """Expanded [L2] boxes stay consolidation while ZG < close <= GG, and
+    envelope-overlap Exp anchors to the stroke's actual ending price."""
+    from chan_stocks.chan.engine import _derive_trend_state
+
+    l2 = Zhongshu(
+        index=3, start_timestamp="2025-10-31", end_timestamp="2026-11-20",
+        start_stroke_index=20, end_stroke_index=26,
+        zd=605.17, zg=633.33, dd=553.45, gg=761.53, stroke_count=7, level=2, upgraded=True,
+    )
+    # Mid-range inside [ZG, GG] -> consolidation (not uptrend)
+    assert _derive_trend_state([], [l2], [], "above_zg", 669.63) == "zhongshu_chop"
+    # Clean breakout above GG -> uptrend
+    assert _derive_trend_state([], [l2], [], "above_zg", 770.00) == "uptrend"
+
+    # Envelope-overlap Exp anchors to strokes[curr_zs.end_stroke_index].end_price (not curr_zs.zg)
+    strokes = [
+        Stroke(index=0, direction="down", start_timestamp="2026-01-01", end_timestamp="2026-01-10",
+               start_raw_index=0, end_raw_index=5, start_price=100.0, end_price=80.0, high=100.0, low=80.0),
+        Stroke(index=1, direction="up", start_timestamp="2026-01-10", end_timestamp="2026-01-20",
+               start_raw_index=5, end_raw_index=10, start_price=80.0, end_price=95.0, high=95.0, low=80.0),
+        Stroke(index=2, direction="down", start_timestamp="2026-01-20", end_timestamp="2026-01-30",
+               start_raw_index=10, end_raw_index=15, start_price=95.0, end_price=72.0, high=95.0, low=72.0),
+    ]
+    z0 = Zhongshu(index=0, start_timestamp="2025-10-01", end_timestamp="2025-12-01",
+                  start_stroke_index=0, end_stroke_index=0, zd=70.0, zg=75.0, dd=65.0, gg=85.0, stroke_count=3)
+    z1 = Zhongshu(index=1, start_timestamp="2026-01-01", end_timestamp="2026-01-30",
+                  start_stroke_index=0, end_stroke_index=2, zd=80.0, zg=95.0, dd=72.0, gg=100.0, stroke_count=3)
+    sigs = classify_chan_signals(strokes, [z0, z1], [])
+    exp_sigs = [s for s in sigs if s.signal_type == "zhongshu_expansion"]
+    assert len(exp_sigs) == 1
+    assert exp_sigs[0].price == 72.0

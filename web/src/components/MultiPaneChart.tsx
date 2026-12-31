@@ -340,8 +340,10 @@ const PANE_OVERLAY_STYLE: CSSProperties = {
 
 const MA_LINE_OPTS = { priceLineVisible: false, lastValueVisible: false } as const;
 
+type ChanToggleKey = "showBoxes" | "showStrokes" | "showSignals";
+
 // Compact Chan-overlay toggle buttons in the header legend strip.
-const CHAN_TOGGLE_LABELS: Record<keyof ChanOverlayOptions, string> = {
+const CHAN_TOGGLE_LABELS: Record<ChanToggleKey, string> = {
   showBoxes: "Boxes",
   showStrokes: "Strokes",
   showSignals: "Signals",
@@ -1069,19 +1071,24 @@ export default function MultiPaneChart({
   const [showLegend, setShowLegend] = useState(true);
   // Weekly Zhongshu (周中枢) reference lines drawn on the Daily chart.
   const [showWeeklyBox, setShowWeeklyBox] = useState(true);
-  const [chanToggles, setChanToggles] = useState<ChanOverlayOptions>({
+  const [chanToggles, setChanToggles] = useState<
+    Pick<ChanOverlayOptions, "showBoxes" | "showStrokes" | "showSignals">
+  >({
     showBoxes: true,
     showStrokes: true,
     showSignals: true,
   });
 
-  const toggleChanOverlay = useCallback((key: keyof ChanOverlayOptions) => {
-    setChanToggles((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
+  const toggleChanOverlay = useCallback(
+    (key: "showBoxes" | "showStrokes" | "showSignals") => {
+      setChanToggles((prev) => ({ ...prev, [key]: !prev[key] }));
+    },
+    [],
+  );
 
   useEffect(() => {
-    refsRef.current?.chanOverlay.setOptions(chanToggles);
-  }, [chanToggles]);
+    refsRef.current?.chanOverlay.setOptions({ ...chanToggles, isDark });
+  }, [chanToggles, isDark]);
 
   // ---------- per-indicator visual settings (MA visibility, thresholds, shading) ----------
   const [editingIndicator, setEditingIndicator] =
@@ -1451,7 +1458,7 @@ export default function MultiPaneChart({
             )}
           </div>
           <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-            {(Object.keys(CHAN_TOGGLE_LABELS) as (keyof ChanOverlayOptions)[]).map(
+            {(Object.keys(CHAN_TOGGLE_LABELS) as ChanToggleKey[]).map(
               (key) => (
                 <button
                   key={key}

@@ -420,6 +420,72 @@ def _draw_chan_overlays(
     win_end = df.index[-1]
     gap = pd.Timedelta(days=max_gap_days)
 
+    # Track 2D data-coordinate bounding boxes of placed text labels so callouts,
+    # Zhongshu titles, Key Watchpoint, and Latest Move never paint on top of each
+    # other or over the top-left MA legend card.
+    placed_labels: list[tuple[float, float, float, float]] = [
+        (-1.0, y_min + y_span * 0.68, n * 0.22, y_max + y_span * 0.05)
+    ]
+
+    def _est_box(
+        tx: float, ty: float, text: str, ha: str, va: str, pad_x: float = 1.2
+    ) -> tuple[float, float, float, float]:
+        # Approximate character width in bar units & box height in price units
+        w = max(8.0, len(text) * (n / 135.0) * 1.15) + pad_x * 2
+        h = y_span * 0.052
+        if ha == "left":
+            x_lo, x_hi = tx - pad_x, tx + w
+        elif ha == "right":
+            x_lo, x_hi = tx - w, tx + pad_x
+        else:
+            x_lo, x_hi = tx - w * 0.5, tx + w * 0.5
+        if va == "bottom":
+            y_lo, y_hi = ty, ty + h
+        elif va == "top":
+            y_lo, y_hi = ty - h, ty
+        else:
+            y_lo, y_hi = ty - h * 0.5, ty + h * 0.5
+        return (x_lo, y_lo, x_hi, y_hi)
+
+    def _collides(box: tuple[float, float, float, float]) -> bool:
+        ax0, ay0, ax1, ay1 = box
+        for bx0, by0, bx1, by1 in placed_labels:
+            if ax0 < bx1 and ax1 > bx0 and ay0 < by1 and ay1 > by0:
+                return True
+        return False
+
+    def _place_y(
+        tx: float,
+        ty: float,
+        text: str,
+        ha: str,
+        va: str,
+        prefer_up: bool,
+    ) -> float:
+        step = y_span * 0.058
+        y_lo_lim = y_min + y_span * 0.025
+        y_hi_lim = y_max - y_span * 0.025
+        base = float(np.clip(ty, y_lo_lim, y_hi_lim))
+        if not _collides(_est_box(tx, base, text, ha, va)):
+            placed_labels.append(_est_box(tx, base, text, ha, va))
+            return base
+        # Search outward in preferred direction first, then opposite direction
+        deltas = [
+            (k * step if prefer_up else -k * step) for k in range(1, 7)
+        ] + [
+            (-k * step if prefer_up else k * step) for k in range(1, 7)
+        ]
+        for d in deltas:
+            cand = base + d
+            if cand < y_lo_lim or cand > y_hi_lim:
+                continue
+            box = _est_box(tx, cand, text, ha, va)
+            if not _collides(box):
+                placed_labels.append(box)
+                return cand
+        placed_labels.append(_est_box(tx, base, text, ha, va))
+        return base
+
     for zs in zhongshus:
         zs_start = _parse_naive_ts(zs.start_timestamp)
         zs_end = _parse_naive_ts(zs.end_timestamp)
@@ -436,8 +502,10 @@ def _draw_chan_overlays(
         if height <= 0:
             continue
 
+        has_env = bool(show_envelope and zs.gg > zs.dd and (zs.gg > zs.zg or zs.dd < zs.zd))
+
         # Outer [DD, GG] full trading range (primary visual zone)
-        if show_envelope and zs.gg > zs.dd and (zs.gg > zs.zg or zs.dd < zs.zd):
+        if has_env:
             ax.add_patch(
                 Rectangle(
                     (x0 - 0.5, zs.dd),
@@ -465,47 +533,65 @@ def _draw_chan_overlays(
                 zorder=2.0,
             )
         )
-        top_edge = zs.gg if (show_envelope and zs.gg > zs.zg) else zs.zg
-        if x0 > n * 0.72:
+        top_edge = zs.gg if has_env else zs.zg
+        bottom_edge = zs.dd if has_env else zs.zd
+        if x0 > n * 0.70:
             label_x = min(float(n - 1.5), float(x1))
             label_ha = "right"
+        elif x0 < n * 0.22 and top_edge > y_min + y_span * 0.65:
+            # Stay clear of the top-left MA legend card
+            label_x = min(float(x1), max(float(x0), n * 0.23))
+            label_ha = "left"
         else:
             label_x = x0 + max(0.8, (x1 - x0) * 0.03)
             label_ha = "left"
-        # A top-side callout (Sell / Zhongshu expansion) whose horizontal span overlaps
-        # this Zhongshu is drawn above top_edge and would collide with the title placed
-        # above it; move the title below the bottom edge (or tuck it inside the box).
+
         top_signal_in_span = any(
             (sig.signal_type.startswith("sell_") or sig.signal_type == "zhongshu_expansion")
             and (x0 - 4) <= pos <= (x1 + 4)
             for pos, sig in visible_signals
         )
-        if top_signal_in_span:
-            bottom_edge = zs.dd if (show_envelope and zs.dd < zs.zd) else zs.zd
-            if (bottom_edge - y_span * 0.06) > y_min:
-                label_y = bottom_edge - y_span * 0.015
-                label_va = "top"
-            else:
-                # Not enough room below; tuck the title inside the lower part of the box.
-                label_y = zs.zd + y_span * 0.012
-                label_va = "bottom"
-        elif (top_edge + y_span * 0.06) < y_max:
-            label_y = top_edge + y_span * 0.012
-            label_va = "bottom"
+        if has_env:
+            zs_label = (
+                f"{timeframe_label} Range ~{zs.dd:,.0f}–{zs.gg:,.0f} "
+                f"(Core {zs.zd:,.0f}–{zs.zg:,.0f})"
+                + (" [L2]" if zs.upgraded else "")
+            )
         else:
-            label_y = top_edge - y_span * 0.012
+            zs_label = (
+                f"{timeframe_label} Zhongshu (~{zs.zd:,.0f}–{zs.zg:,.0f})"
+                + (" [L2]" if zs.upgraded else "")
+            )
+
+        if top_signal_in_span:
+            if (bottom_edge - y_span * 0.06) > y_min:
+                raw_y = bottom_edge - y_span * 0.015
+                label_va = "top"
+                prefer_up = False
+            else:
+                raw_y = zs.zd + y_span * 0.012
+                label_va = "bottom"
+                prefer_up = True
+        elif (top_edge + y_span * 0.06) < y_max:
+            raw_y = top_edge + y_span * 0.012
+            label_va = "bottom"
+            prefer_up = True
+        else:
+            raw_y = top_edge - y_span * 0.012
             label_va = "top"
-        zs_label = f"{timeframe_label} Zhongshu (~{zs.zd:,.0f}–{zs.zg:,.0f})" + (" [L2]" if zs.upgraded else "")
+            prefer_up = False
+
+        label_y = _place_y(label_x, raw_y, zs_label, label_ha, label_va, prefer_up)
         ax.text(
             label_x,
             label_y,
             zs_label,
-            fontsize=8.1,
+            fontsize=7.8,
             fontweight="bold",
             color="#1d4ed8",
             va=label_va,
             ha=label_ha,
-            bbox=dict(boxstyle="round,pad=0.14", facecolor="#eff6ff", edgecolor="none", alpha=0.85),
+            bbox=dict(boxstyle="round,pad=0.14", facecolor="#eff6ff", edgecolor="none", alpha=0.88),
             zorder=4.5,
         )
 
@@ -529,83 +615,101 @@ def _draw_chan_overlays(
             linewidth=1.45,
             zorder=4.2,
         )
-        wp_text_y = watchpoint - y_span * 0.025 if watchpoint > y_min + y_span * 0.12 else watchpoint + y_span * 0.025
-        va_align = "top" if wp_text_y < watchpoint else "bottom"
+        wp_text = f"Key Watchpoint (~{watchpoint:,.2f})"
+        prefer_below = watchpoint > y_min + y_span * 0.14
+        raw_wp_y = watchpoint - y_span * 0.022 if prefer_below else watchpoint + y_span * 0.022
+        va_align = "top" if prefer_below else "bottom"
+        wp_text_y = _place_y(float(wp_x0), raw_wp_y, wp_text, "left", va_align, not prefer_below)
         ax.text(
             wp_x0,
             wp_text_y,
-            f"Key Watchpoint (~{watchpoint:,.2f})",
-            fontsize=7.9,
+            wp_text,
+            fontsize=7.8,
             fontweight="bold",
             color="#c2410c",
             va=va_align,
             ha="left",
-            bbox=dict(boxstyle="round,pad=0.14", facecolor="#fff7ed", edgecolor="none", alpha=0.86),
+            bbox=dict(boxstyle="round,pad=0.14", facecolor="#fff7ed", edgecolor="none", alpha=0.90),
             zorder=4.8,
         )
 
-    # 3. Buy/Sell signal highlight circles & staggered callouts (latest up to 4 visible)
-    top_tier = 0
-    bot_tier = 0
+    # 3. Buy/Sell signal highlight circles & collision-free callouts (group same-bar signals)
+    grouped_signals: list[tuple[int, list[ChanSignal]]] = []
     for pos, sig in visible_signals:
-        is_sell = sig.signal_type.startswith("sell_")
-        is_buy = sig.signal_type.startswith("buy_")
+        if grouped_signals and abs(grouped_signals[-1][0] - pos) <= 1 and abs(grouped_signals[-1][1][0].price - sig.price) / max(sig.price, 1e-6) < 0.015:
+            grouped_signals[-1][1].append(sig)
+        else:
+            grouped_signals.append((pos, [sig]))
+
+    for pos, sigs_at_pos in grouped_signals:
+        # Prioritize sell/buy over zhongshu_expansion for styling when combined
+        primary = next(
+            (s for s in sigs_at_pos if s.signal_type != "zhongshu_expansion"),
+            sigs_at_pos[0],
+        )
+        is_sell = primary.signal_type.startswith("sell_")
+        is_buy = primary.signal_type.startswith("buy_")
         color = "#b91c1c" if is_sell else ("#15803d" if is_buy else "#1d4ed8")
         face = "#ef4444" if is_sell else ("#22c55e" if is_buy else "#3b82f6")
-        y_pt = float(np.clip(sig.price, y_min + y_span * 0.03, y_max - y_span * 0.03))
+        y_pt = float(np.clip(primary.price, y_min + y_span * 0.03, y_max - y_span * 0.03))
+
+        # Deduplicated combined label when 2 signals share the same candle
+        seen_labels: list[str] = []
+        for s in sigs_at_pos:
+            lbl = _format_signal_callout(s)
+            if lbl not in seen_labels:
+                seen_labels.append(lbl)
+        callout_text = " · ".join(seen_labels)
 
         # Translucent highlight marker
         ax.scatter(
             [pos],
             [y_pt],
-            s=360,
+            s=340,
             facecolor=face,
             alpha=0.22,
             edgecolor=color,
             linewidth=1.35,
             zorder=4.6,
         )
-        # Stagger offset vertically & horizontally to minimize label overlaps
-        if is_sell or sig.signal_type == "zhongshu_expansion":
-            offset_y = y_span * (0.095 + 0.065 * (top_tier % 2))
-            text_y = min(y_max - y_span * 0.04, y_pt + offset_y)
-            top_tier += 1
-            va = "bottom"
-        else:
-            offset_y = y_span * (0.095 + 0.065 * (bot_tier % 2))
-            text_y = max(y_min + y_span * 0.04, y_pt - offset_y)
-            bot_tier += 1
-            va = "top"
+        place_above = is_sell or primary.signal_type == "zhongshu_expansion"
+        offset_y = y_span * 0.095
+        raw_y = min(y_max - y_span * 0.04, y_pt + offset_y) if place_above else max(y_min + y_span * 0.04, y_pt - offset_y)
+        va = "bottom" if place_above else "top"
 
         shift_x = -min(10.0, n * 0.06) if pos > n * 0.80 else (min(6.0, n * 0.03) if pos < n * 0.15 else 0.0)
         text_x = float(np.clip(pos + shift_x, 2.0, max(2.0, n - 4.0)))
         ha = "right" if pos > n * 0.80 else ("left" if pos < n * 0.15 else "center")
+        text_y = _place_y(text_x, raw_y, callout_text, ha, va, place_above)
 
         ax.annotate(
-            _format_signal_callout(sig),
+            callout_text,
             xy=(pos, y_pt),
             xytext=(text_x, text_y),
-            fontsize=8.1,
+            fontsize=8.0,
             fontweight="bold",
             color=color,
             ha=ha,
             va=va,
-            bbox=dict(boxstyle="round,pad=0.18", facecolor="#ffffff", edgecolor=color, linewidth=0.6, alpha=0.88),
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="#ffffff", edgecolor=color, linewidth=0.6, alpha=0.90),
             arrowprops=dict(arrowstyle="->", color=color, lw=1.0, shrinkA=1, shrinkB=7),
             zorder=5.2,
         )
 
-    # 4. Latest swing / rebound curved arrow along latest stroke toward close
-    latest = chan.latest_stroke
-    if latest is not None and n >= 8:
-        sx = _locate_visible_index(df.index, latest.start_timestamp, max_gap_days=max_gap_days)
+    # 4. Latest Move curved arrow: anchor to the live DevelopingStroke (falling
+    # back to latest_stroke only when no live developing stroke exists).
+    dev = chan.developing_stroke
+    move_start_ts = dev.start_timestamp if dev is not None else (chan.latest_stroke.start_timestamp if chan.latest_stroke else None)
+    move_start_price = dev.start_price if dev is not None else (chan.latest_stroke.start_price if chan.latest_stroke else None)
+    if move_start_ts is not None and move_start_price is not None and n >= 8:
+        sx = _locate_visible_index(df.index, move_start_ts, max_gap_days=max_gap_days)
         ex = n - 1
         if sx is not None and ex - sx >= 2:
             last_close = float(df["close"].iloc[-1])
-            sy = float(np.clip(latest.start_price, y_min + y_span * 0.05, y_max - y_span * 0.05))
+            sy = float(np.clip(move_start_price, y_min + y_span * 0.05, y_max - y_span * 0.05))
             ey = float(np.clip(last_close, y_min + y_span * 0.05, y_max - y_span * 0.05))
             arrow_color = "#15803d" if ey >= sy else "#b91c1c"
-            rad = 0.22 if ey >= sy else -0.22
+            rad = 0.20 if ey >= sy else -0.20
             arrow = FancyArrowPatch(
                 (sx, sy),
                 (ex, ey),
@@ -617,19 +721,27 @@ def _draw_chan_overlays(
                 zorder=4.9,
             )
             ax.add_patch(arrow)
-            label_y = min(y_max - y_span * 0.04, max(sy, ey) + y_span * 0.035) if ey < sy else max(y_min + y_span * 0.04, min(sy, ey) - y_span * 0.05)
-            label_x = float(np.clip((sx + ex) / 2.0, 6.0, max(6.0, n - 14.0)))
-            label_ha = "right" if (sx + ex) / 2.0 > n * 0.84 else "center"
+            move_text = f"Latest Move → {last_close:,.2f}"
+            prefer_up = ey < sy
+            raw_my = (
+                min(y_max - y_span * 0.04, max(sy, ey) + y_span * 0.035)
+                if prefer_up
+                else max(y_min + y_span * 0.04, min(sy, ey) - y_span * 0.045)
+            )
+            label_x = float(np.clip((sx + ex) / 2.0, 6.0, max(6.0, n - 4.0)))
+            label_ha = "right" if label_x > n * 0.80 else "center"
+            label_va = "bottom" if prefer_up else "top"
+            label_y = _place_y(label_x, raw_my, move_text, label_ha, label_va, prefer_up)
             ax.text(
                 label_x,
                 label_y,
-                f"Latest Move → {last_close:,.2f}",
+                move_text,
                 fontsize=7.7,
                 fontweight="bold",
                 color=arrow_color,
                 ha=label_ha,
-                va="bottom" if ey < sy else "top",
-                bbox=dict(boxstyle="round,pad=0.14", facecolor="#ffffff", edgecolor="none", alpha=0.88),
+                va=label_va,
+                bbox=dict(boxstyle="round,pad=0.14", facecolor="#ffffff", edgecolor="none", alpha=0.90),
                 zorder=5.0,
             )
 
