@@ -17,6 +17,7 @@ from chan_stocks.data import (
     append_live_bar_in_memory,
     build_data_provider,
     resample_daily_to_weekly,
+    resample_hourly_to_2hour,
 )
 from chan_stocks.indicators import compute_all_indicators, extract_indicator_snapshot
 from chan_stocks.models import (
@@ -157,6 +158,21 @@ def analyze_ticker(
         else None
     )
 
+    two_hour_df = resample_hourly_to_2hour(hourly_df) if not hourly_df.empty else hourly_df
+    two_hour_ind_df = compute_all_indicators(two_hour_df) if not two_hour_df.empty else two_hour_df
+    two_hour_chan = (
+        analyze_chan_structure(
+            two_hour_ind_df,
+            "2Hour",
+            overlap_tolerance_pct=config.chan.overlap_tolerance_pct,
+            merge_overlapping_zhongshus=config.chan.merge_overlapping_zhongshus,
+            divergence_area_threshold=config.chan.divergence_area_threshold,
+            allow_reclaim_buy2=config.chan.allow_reclaim_buy2,
+        )
+        if not two_hour_ind_df.empty
+        else None
+    )
+
     # Interval nesting (区间套) cross-reference.
     nesting = evaluate_interval_nesting(
         weekly_chan, daily_chan, weekly_snap, daily_snap, hourly_chan=hourly_chan
@@ -237,6 +253,7 @@ def analyze_ticker(
         hourly_indicators=hourly_snap,
         weekly_chan=weekly_chan,
         daily_chan=daily_chan,
+        two_hour_chan=two_hour_chan,
         hourly_chan=hourly_chan,
         interval_nesting=nesting,
         pivots=pivots,

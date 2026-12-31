@@ -10,6 +10,7 @@ from chan_stocks.data.store import (
     MarketDataStore,
     append_live_bar_in_memory,
     resample_daily_to_weekly,
+    resample_hourly_to_2hour,
 )
 from chan_stocks.data.yfinance_provider import YFinanceDataProvider
 
@@ -51,4 +52,5 @@ __all__ = [
     "build_data_provider",
     "normalize_ohlcv_df",
     "resample_daily_to_weekly",
+    "resample_hourly_to_2hour",
 ]

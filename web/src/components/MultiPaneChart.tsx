@@ -192,6 +192,7 @@ type NumericIndicatorKey = Exclude<keyof IndicatorPoint, "time">;
 interface ChartRefs {
   chart: IChartApi;
   candle: ISeriesApi<"Candlestick">;
+  volume: ISeriesApi<"Histogram">;
   ema21: ISeriesApi<"Line">;
   sma50: ISeriesApi<"Line">;
   sma120: ISeriesApi<"Line">;
@@ -252,6 +253,21 @@ function lastOf(
 
 function fmt(v: number | null, digits = 2): string {
   return v == null ? "—" : v.toFixed(digits);
+}
+
+function fmtVolume(v: number | null): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  const abs = Math.abs(v);
+  if (abs >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+  return String(Math.round(v));
+}
+
+function volumeBarColors(dark: boolean): { up: string; down: string } {
+  return dark
+    ? { up: "rgba(48, 209, 88, 0.34)", down: "rgba(255, 69, 58, 0.34)" }
+    : { up: "rgba(22, 163, 74, 0.30)", down: "rgba(220, 38, 38, 0.30)" };
 }
 
 /**
@@ -626,7 +642,7 @@ export default function MultiPaneChart({
       },
       timeScale: {
         borderColor: pal.scaleBorder,
-        timeVisible: timeframe === "1Hour",
+        timeVisible: timeframe === "1Hour" || timeframe === "2Hour",
         rightOffset: 8,
         barSpacing: 8,
       },
@@ -637,7 +653,7 @@ export default function MultiPaneChart({
       handleScale: { axisPressedMouseMove: { time: true, price: false } },
     });
 
-    // --- Pane 0: candles + moving averages ---
+    // --- Pane 0: candles + volume histogram + moving averages ---
     const candle = chart.addSeries(
       CandlestickSeries,
       {
@@ -652,6 +668,23 @@ export default function MultiPaneChart({
       },
       0,
     );
+    chart.priceScale("right", 0).applyOptions({
+      scaleMargins: { top: 0.08, bottom: 0.22 },
+    });
+
+    const volume = chart.addSeries(
+      HistogramSeries,
+      {
+        priceFormat: { type: "volume" },
+        priceScaleId: "volume",
+        priceLineVisible: false,
+        lastValueVisible: false,
+      },
+      0,
+    );
+    chart.priceScale("volume", 0).applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0 },
+    });
 
     const ema21 = chart.addSeries(
       LineSeries,
@@ -860,6 +893,7 @@ export default function MultiPaneChart({
     refsRef.current = {
       chart,
       candle,
+      volume,
       ema21,
       sma50,
       sma120,
@@ -995,6 +1029,10 @@ export default function MultiPaneChart({
       low: number;
       close: number;
     }[] = [];
+    const volColors = volumeBarColors(
+      document.documentElement.dataset.theme === "dark",
+    );
+    const volumeData: { time: Time; value: number; color: string }[] = [];
     for (const b of bars) {
       if (
         b.open == null ||
@@ -1004,13 +1042,21 @@ export default function MultiPaneChart({
       ) {
         continue;
       }
+      const t = toChartTime(b.time);
       candleData.push({
-        time: toChartTime(b.time),
+        time: t,
         open: b.open,
         high: b.high,
         low: b.low,
         close: b.close,
       });
+      if (b.volume != null && Number.isFinite(b.volume)) {
+        volumeData.push({
+          time: t,
+          value: b.volume,
+          color: b.close >= b.open ? volColors.up : volColors.down,
+        });
+      }
     }
 
     // Detect a prepend (older bars added on the left for the same symbol/timeframe)
@@ -1031,6 +1077,7 @@ export default function MultiPaneChart({
       : null;
 
     refs.candle.setData(candleData);
+    refs.volume.setData(volumeData);
     refs.vp.setData(bars.filter((b) => b.volume != null && b.volume > 0));
 
     if (isPrepend && prevRange) {
@@ -1062,13 +1109,38 @@ export default function MultiPaneChart({
       candleData.length > 0 ? candleData[0].time : null;
   }, [bars, symbol, timeframe]);
 
+  // Re-color volume bars on Light/Dark theme switch without touching viewport zoom.
+  useEffect(() => {
+    const refs = refsRef.current;
+    if (!refs || bars.length === 0) return;
+    const volColors = volumeBarColors(isDark);
+    const volumeData: { time: Time; value: number; color: string }[] = [];
+    for (const b of bars) {
+      if (
+        b.open == null ||
+        b.close == null ||
+        b.volume == null ||
+        !Number.isFinite(b.volume)
+      ) {
+        continue;
+      }
+      volumeData.push({
+        time: toChartTime(b.time),
+        value: b.volume,
+        color: b.close >= b.open ? volColors.up : volColors.down,
+      });
+    }
+    refs.volume.setData(volumeData);
+  }, [isDark, bars]);
+
   // ---------- Chan overlay data ----------
   useEffect(() => {
     refsRef.current?.chanOverlay.setData(bars, chan);
   }, [bars, chan]);
 
-  // ---------- Chan overlay option toggles ----------
+  // ---------- Chan overlay & volume toggles ----------
   const [showLegend, setShowLegend] = useState(true);
+  const [showVolume, setShowVolume] = useState(true);
   // Weekly Zhongshu (周中枢) reference lines drawn on the Daily chart.
   const [showWeeklyBox, setShowWeeklyBox] = useState(true);
   const [chanToggles, setChanToggles] = useState<
@@ -1089,6 +1161,15 @@ export default function MultiPaneChart({
   useEffect(() => {
     refsRef.current?.chanOverlay.setOptions({ ...chanToggles, isDark });
   }, [chanToggles, isDark]);
+
+  useEffect(() => {
+    const refs = refsRef.current;
+    if (!refs) return;
+    refs.volume.applyOptions({ visible: showVolume });
+    refs.chart.priceScale("right", 0).applyOptions({
+      scaleMargins: { top: 0.08, bottom: showVolume ? 0.22 : 0.08 },
+    });
+  }, [showVolume]);
 
   // ---------- per-indicator visual settings (MA visibility, thresholds, shading) ----------
   const [editingIndicator, setEditingIndicator] =
@@ -1345,6 +1426,7 @@ export default function MultiPaneChart({
       high: fmt(bar?.high ?? null),
       low: fmt(bar?.low ?? null),
       close: fmt(bar?.close ?? null),
+      volume: fmtVolume(bar?.volume ?? null),
       ema21: fmt(pickVal("ema_21")),
       sma50: fmt(pickVal("sma_50")),
       sma120: fmt(pickVal("sma_120")),
@@ -1432,7 +1514,13 @@ export default function MultiPaneChart({
   const ind = indicatorColors(isDark);
 
   const tfLabel =
-    timeframe === "1Week" ? "W" : timeframe === "1Day" ? "D" : "1H";
+    timeframe === "1Week"
+      ? "W"
+      : timeframe === "1Day"
+        ? "D"
+        : timeframe === "2Hour"
+          ? "2H"
+          : "1H";
 
   return (
     <div>
@@ -1483,6 +1571,14 @@ export default function MultiPaneChart({
             )}
             <button
               type="button"
+              aria-pressed={showVolume}
+              onClick={() => setShowVolume((v) => !v)}
+              style={toggleStyle(showVolume)}
+            >
+              Vol
+            </button>
+            <button
+              type="button"
               aria-pressed={showLegend}
               onClick={() => setShowLegend((v) => !v)}
               style={toggleStyle(showLegend)}
@@ -1512,7 +1608,7 @@ export default function MultiPaneChart({
             }}
           >
             {legend.dateLabel} · O {legend.open} H {legend.high} L {legend.low}{" "}
-            C {legend.close}
+            C {legend.close} · V {legend.volume}
           </span>
           {(
             [

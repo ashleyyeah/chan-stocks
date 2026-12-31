@@ -24,6 +24,7 @@ from chan_stocks.data import (
     MarketDataProvider,
     MarketDataStore,
     resample_daily_to_weekly,
+    resample_hourly_to_2hour,
 )
 from chan_stocks.indicators import compute_all_indicators, extract_indicator_snapshot
 from chan_stocks.models import AssetClass
@@ -37,14 +38,17 @@ def _load_timeframe_bars(
     symbol: str,
     timeframe: str,
 ) -> pd.DataFrame:
-    """Load cached bars for a timeframe, resampling 1Day -> 1Week (W-FRI)."""
+    """Load cached bars for a timeframe, resampling 1Day -> 1Week or 1Hour -> 2Hour."""
     sym = symbol.upper()
     if timeframe == "1Week":
         daily_df = store.load_bars(sym, "1Day")
         return resample_daily_to_weekly(daily_df)
+    if timeframe == "2Hour":
+        hourly_df = store.load_bars(sym, "1Hour")
+        return resample_hourly_to_2hour(hourly_df)
     if timeframe in ("1Day", "1Hour"):
         return store.load_bars(sym, timeframe)  # type: ignore[arg-type]
-    raise ValueError(f"Unsupported timeframe: {timeframe!r} (use 1Day, 1Week, or 1Hour)")
+    raise ValueError(f"Unsupported timeframe: {timeframe!r} (use 1Day, 1Week, 2Hour, or 1Hour)")
 
 
 def create_mcp_server(

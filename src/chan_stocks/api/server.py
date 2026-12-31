@@ -35,6 +35,7 @@ from chan_stocks.data import (
     append_live_bar_in_memory,
     build_data_provider,
     resample_daily_to_weekly,
+    resample_hourly_to_2hour,
 )
 from chan_stocks.data.base import StoredTimeframe
 from chan_stocks.data.chartlists import ChartList, ChartListStore
@@ -57,7 +58,7 @@ from chan_stocks.pipeline import analyze_ticker, run_morning_report
 
 logger = logging.getLogger(__name__)
 
-Timeframe = Literal["1Week", "1Day", "1Hour"]
+Timeframe = Literal["1Week", "1Day", "2Hour", "1Hour"]
 
 _REPORT_FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_morning_report\.md$")
 _CHART_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.png$")
@@ -252,7 +253,7 @@ def _parse_before_param(before: str, timeframe: Timeframe) -> pd.Timestamp:
     daily/weekly cursors are ISO date strings. Raises HTTP 400 when unparseable.
     """
     try:
-        if timeframe == "1Hour":
+        if timeframe in ("1Hour", "2Hour"):
             try:
                 return pd.Timestamp(int(float(before)), unit="s", tz="UTC")
             except (ValueError, OverflowError):
@@ -468,7 +469,7 @@ def create_app(
 
         Returns ``(df, has_live_bar)``. Raises 404 when no bars are available.
         """
-        source_tf: Timeframe = "1Hour" if timeframe == "1Hour" else "1Day"
+        source_tf: StoredTimeframe = "1Hour" if timeframe in ("1Hour", "2Hour") else "1Day"
         df = _ensure_synced(symbol, source_tf)
 
         has_live_bar = False
@@ -481,6 +482,8 @@ def create_app(
 
         if timeframe == "1Week":
             df = resample_daily_to_weekly(df)
+        elif timeframe == "2Hour":
+            df = resample_hourly_to_2hour(df)
 
         if df.empty:
             raise HTTPException(
@@ -506,10 +509,17 @@ def create_app(
         already known exhausted). Returns the full working dataframe.
         """
         sym = symbol.upper()
-        source_tf: StoredTimeframe = "1Hour" if timeframe == "1Hour" else "1Day"
+        source_tf: StoredTimeframe = "1Hour" if timeframe in ("1Hour", "2Hour") else "1Day"
+
+        def _resample(raw: pd.DataFrame) -> pd.DataFrame:
+            if timeframe == "1Week":
+                return resample_daily_to_weekly(raw)
+            if timeframe == "2Hour":
+                return resample_hourly_to_2hour(raw)
+            return raw
 
         raw_df = _ensure_synced(sym, source_tf)
-        df = resample_daily_to_weekly(raw_df) if timeframe == "1Week" else raw_df
+        df = _resample(raw_df)
 
         older_count = int((df.index < before_ts).sum())
         if (
@@ -548,7 +558,7 @@ def create_app(
                         )
                         _backfill_exhausted.add((sym, source_tf))
                 raw_df = store.load_bars(sym, source_tf)
-                df = resample_daily_to_weekly(raw_df) if timeframe == "1Week" else raw_df
+                df = _resample(raw_df)
         return df
 
     @app.get("/api/ohlcv/{symbol}")
@@ -579,7 +589,7 @@ def create_app(
             }
             for ts, row in tail.iterrows()
         ]
-        source_tf = "1Hour" if timeframe == "1Hour" else "1Day"
+        source_tf = "1Hour" if timeframe in ("1Hour", "2Hour") else "1Day"
         has_more = bool(
             len(older) > len(tail)
             or (
@@ -682,7 +692,7 @@ def create_app(
                 point[field] = _clean_float(row.get(field))
             series.append(point)
 
-        source_tf = "1Hour" if timeframe == "1Hour" else "1Day"
+        source_tf = "1Hour" if timeframe in ("1Hour", "2Hour") else "1Day"
         has_more = bool(
             len(older_ind) > len(tail)
             or (

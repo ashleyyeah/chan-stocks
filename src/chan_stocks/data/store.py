@@ -40,6 +40,29 @@ def resample_daily_to_weekly(daily_df: pd.DataFrame) -> pd.DataFrame:
     return weekly
 
 
+def resample_hourly_to_2hour(hourly_df: pd.DataFrame) -> pd.DataFrame:
+    """Resample 1Hour bars to 2Hour using pandas.resample('2h')."""
+    if hourly_df is None or hourly_df.empty:
+        return normalize_ohlcv_df(pd.DataFrame())
+
+    df = normalize_ohlcv_df(hourly_df)
+    two_hour = (
+        df.resample("2h")
+        .agg(
+            {
+                "open": "first",
+                "high": "max",
+                "low": "min",
+                "close": "last",
+                "volume": "sum",
+            }
+        )
+        .dropna(subset=["open", "high", "low", "close"])
+    )
+    two_hour.index.name = "timestamp"
+    return two_hour
+
+
 def append_live_bar_in_memory(
     daily_df: pd.DataFrame,
     live_bar: LiveBar | None,

@@ -719,3 +719,58 @@ def test_indicators_endpoint_accepts_custom_periods(client: TestClient) -> None:
     assert c_last["ema_21"] != d_last["ema_21"]
     assert c_last["rsi_14"] != d_last["rsi_14"]
     assert c_last["macd"] != d_last["macd"]
+
+
+def test_2hour_timeframe_ohlcv_indicators_and_chan(tmp_path: Path) -> None:
+    """2Hour resamples cleanly from cached 1Hour bars across OHLCV, indicators, and Chan."""
+    daily_df = make_oscillating_series(n_bars=260)
+    hourly_idx = pd.date_range("2026-01-05 14:00:00", periods=48, freq="1h", tz="UTC")
+    closes = [100.0 + (i % 7) * 0.5 for i in range(48)]
+    hourly_df = pd.DataFrame(
+        {
+            "open": closes,
+            "high": [c + 0.8 for c in closes],
+            "low": [c - 0.8 for c in closes],
+            "close": [c + 0.2 for c in closes],
+            "volume": [10_000.0] * 48,
+        },
+        index=hourly_idx,
+    )
+    hourly_df.index.name = "timestamp"
+
+    store = MarketDataStore(tmp_path / "market.db")
+    store.upsert_bars("SPY", "1Day", daily_df)
+    store.upsert_bars("SPY", "1Hour", hourly_df)
+    config = AppConfig()
+    config.data.db_path = tmp_path / "market.db"
+    config.reporting.output_dir = tmp_path / "reports"
+    env = EnvSettings(llm_provider="template", data_provider="yfinance")
+    app = create_app(
+        config=config,
+        env=env,
+        store=store,
+        provider=FakeMarketDataProvider({"SPY": daily_df}),
+        auto_sync=False,
+    )
+    test_client = TestClient(app)
+
+    ohlcv_1h = test_client.get("/api/ohlcv/SPY", params={"timeframe": "1Hour", "limit": 200})
+    ohlcv_2h = test_client.get("/api/ohlcv/SPY", params={"timeframe": "2Hour", "limit": 200})
+    assert ohlcv_1h.status_code == 200
+    assert ohlcv_2h.status_code == 200
+    body_2h = ohlcv_2h.json()
+    assert body_2h["timeframe"] == "2Hour"
+    assert len(body_2h["bars"]) == 24
+    assert body_2h["bars"][-1]["volume"] == 20_000.0
+    assert isinstance(body_2h["bars"][-1]["time"], int)
+
+    ind_2h = test_client.get("/api/indicators/SPY", params={"timeframe": "2Hour", "limit": 60})
+    assert ind_2h.status_code == 200
+    assert ind_2h.json()["timeframe"] == "2Hour"
+    assert len(ind_2h.json()["series"]) == 24
+
+    chan_resp = test_client.get("/api/chan/SPY")
+    assert chan_resp.status_code == 200
+    two_h = chan_resp.json()["two_hour_chan"]
+    assert two_h is not None
+    assert two_h["timeframe"] == "2Hour"
