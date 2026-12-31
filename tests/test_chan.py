@@ -392,6 +392,69 @@ def test_textbook_stroke_requires_peak_above_bottom_high() -> None:
     assert strokes[0].end_price == 112.0
 
 
+def test_lesson_77_stroke_end_must_be_span_extreme() -> None:
+    """Lesson 77: a down-stroke cannot end at a bottom fractal if an earlier
+    merged bar inside the span already printed a strictly lower low (and
+    symmetrically for an up-stroke and a strictly higher intermediate high)."""
+    import numpy as np
+    from chan_stocks.chan.engine import MergedBar
+
+    # Top at m=0 (high=680, low=670), sharp dip at m=2 (low=641, gap<4),
+    # then shallow higher-low bottom fractal at m=6 (low=661, gap>=4).
+    # Without Lesson 77, m=6 would wrongly close a down-stroke at 661.
+    # Later m=9 prints a true new low (624) -> valid down-stroke 0 -> 9.
+    bars = [
+        MergedBar(merged_index=0, raw_index=0, timestamp="2025-10-31", high=680.0, low=670.0),
+        MergedBar(merged_index=1, raw_index=1, timestamp="2025-11-07", high=675.0, low=660.0),
+        MergedBar(merged_index=2, raw_index=2, timestamp="2025-11-21", high=666.0, low=641.0),
+        MergedBar(merged_index=3, raw_index=3, timestamp="2025-11-28", high=672.0, low=655.0),
+        MergedBar(merged_index=4, raw_index=4, timestamp="2025-12-05", high=678.0, low=668.0),
+        MergedBar(merged_index=5, raw_index=5, timestamp="2025-12-12", high=679.0, low=669.0),
+        MergedBar(merged_index=6, raw_index=6, timestamp="2025-12-19", high=676.0, low=661.0),
+        MergedBar(merged_index=7, raw_index=7, timestamp="2025-12-26", high=678.0, low=665.0),
+        MergedBar(merged_index=8, raw_index=8, timestamp="2026-01-02", high=660.0, low=640.0),
+        MergedBar(merged_index=9, raw_index=9, timestamp="2026-01-09", high=653.0, low=624.0),
+    ]
+    top = Fractal(kind="top", merged_index=0, raw_index=0, timestamp="2025-10-31", price=680.0, high=680.0, low=670.0)
+    short_dip = Fractal(kind="bottom", merged_index=2, raw_index=2, timestamp="2025-11-21", price=641.0, high=666.0, low=641.0)
+    shallow_bot = Fractal(kind="bottom", merged_index=6, raw_index=6, timestamp="2025-12-19", price=661.0, high=676.0, low=661.0)
+    true_bot = Fractal(kind="bottom", merged_index=9, raw_index=9, timestamp="2026-01-09", price=624.0, high=653.0, low=624.0)
+    macd = np.zeros(12)
+
+    # Shallow bottom (661) rejected because intermediate m=2 hit 641.
+    assert build_strokes([top, short_dip, shallow_bot], macd, merged_bars=bars) == []
+
+    # True extreme bottom (624) accepted as the down-stroke end.
+    strokes = build_strokes([top, short_dip, shallow_bot, true_bot], macd, merged_bars=bars)
+    assert len(strokes) == 1
+    assert strokes[0].direction == "down"
+    assert strokes[0].end_timestamp == "2026-01-09"
+    assert strokes[0].end_price == 624.0
+
+    # Symmetric up-stroke check: bottom at m=0 (low=100), intermediate spike at m=2 (high=130, gap<4),
+    # lower top at m=5 (high=120) must be rejected; new high at m=7 (high=135) accepted.
+    up_bars = [
+        MergedBar(merged_index=0, raw_index=0, timestamp="2026-01-01", high=105.0, low=100.0),
+        MergedBar(merged_index=1, raw_index=1, timestamp="2026-01-02", high=118.0, low=106.0),
+        MergedBar(merged_index=2, raw_index=2, timestamp="2026-01-03", high=130.0, low=115.0),
+        MergedBar(merged_index=3, raw_index=3, timestamp="2026-01-04", high=115.0, low=108.0),
+        MergedBar(merged_index=4, raw_index=4, timestamp="2026-01-05", high=117.0, low=109.0),
+        MergedBar(merged_index=5, raw_index=5, timestamp="2026-01-06", high=120.0, low=110.0),
+        MergedBar(merged_index=6, raw_index=6, timestamp="2026-01-07", high=125.0, low=114.0),
+        MergedBar(merged_index=7, raw_index=7, timestamp="2026-01-08", high=135.0, low=122.0),
+    ]
+    bot = Fractal(kind="bottom", merged_index=0, raw_index=0, timestamp="2026-01-01", price=100.0, high=105.0, low=100.0)
+    short_peak = Fractal(kind="top", merged_index=2, raw_index=2, timestamp="2026-01-03", price=130.0, high=130.0, low=115.0)
+    lower_top = Fractal(kind="top", merged_index=5, raw_index=5, timestamp="2026-01-06", price=120.0, high=120.0, low=110.0)
+    true_top = Fractal(kind="top", merged_index=7, raw_index=7, timestamp="2026-01-08", price=135.0, high=135.0, low=122.0)
+
+    assert build_strokes([bot, short_peak, lower_top], macd, merged_bars=up_bars) == []
+    up_strokes = build_strokes([bot, short_peak, lower_top, true_top], macd, merged_bars=up_bars)
+    assert len(up_strokes) == 1
+    assert up_strokes[0].direction == "up"
+    assert up_strokes[0].end_price == 135.0
+
+
 def test_textbook_zhongshu_9_stroke_upgrade_cap() -> None:
     strokes = []
     for idx in range(12):

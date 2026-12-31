@@ -585,12 +585,27 @@ class _ChanStructureTracker:
                 if self.strokes:
                     self.strokes[-1] = self._make_stroke(self.pivots[-2], f, len(self.strokes) - 1)
             return
-        # Opposite-side fractal: check strict spacing & price validity.
+        # Opposite-side fractal: check strict spacing, price validity, and
+        # Lesson 77 strict extreme across the merged span.
         if f.merged_index - last.merged_index < self.min_merged_gap:
             return
-        if (last.kind == "bottom" and f.kind == "top" and f.high > last.high and f.low > last.low) or (
-            last.kind == "top" and f.kind == "bottom" and f.low < last.low and f.high < last.high
-        ):
+        if last.kind == "bottom" and f.kind == "top" and f.high > last.high and f.low > last.low:
+            span_max = max(
+                self.merged[i].high
+                for i in range(last.merged_index, f.merged_index + 1)
+            )
+            if self.merged[f.merged_index].high < span_max:
+                return
+            self.pivots.append(f)
+            self._bump_version()
+            self.strokes.append(self._make_stroke(last, f, len(self.strokes)))
+        elif last.kind == "top" and f.kind == "bottom" and f.low < last.low and f.high < last.high:
+            span_min = min(
+                self.merged[i].low
+                for i in range(last.merged_index, f.merged_index + 1)
+            )
+            if self.merged[f.merged_index].low > span_min:
+                return
             self.pivots.append(f)
             self._bump_version()
             self.strokes.append(self._make_stroke(last, f, len(self.strokes)))

@@ -491,7 +491,7 @@ def test_chan_tracker_matches_prefix_recompute(v_shape_df: pd.DataFrame) -> None
             prefix = df.iloc[: i + 1]
             ref_merged = merge_klines(prefix)
             ref_fractals = detect_fractals(ref_merged)
-            ref_strokes = build_strokes(ref_fractals, macd_hist[: i + 1])
+            ref_strokes = build_strokes(ref_fractals, macd_hist[: i + 1], merged_bars=ref_merged)
             merged_count, fractals, strokes, version = tracker.query()
             assert merged_count == len(ref_merged), f"merged mismatch at {i}"
             assert [f.model_dump() for f in fractals] == [
@@ -574,7 +574,7 @@ def test_weekly_incremental_state_matches_reference() -> None:
             ref_merged = merge_klines(ref_weekly)
             ref_fractals = detect_fractals(ref_merged)
             ref_macd = compute_macd(ref_weekly["close"])["macd_hist"].to_numpy(dtype=float)
-            ref_strokes = build_strokes(ref_fractals, ref_macd)
+            ref_strokes = build_strokes(ref_fractals, ref_macd, merged_bars=ref_merged)
 
             w_merged_count, w_fractals, w_strokes, _ = wk.tracker.query()
             assert w_merged_count == len(ref_merged), f"seed={seed} i={i} merged"

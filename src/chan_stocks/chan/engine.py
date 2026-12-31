@@ -164,8 +164,15 @@ def build_strokes(
     fractals: list[Fractal],
     macd_hist: np.ndarray,
     min_merged_gap: int = 4,
+    merged_bars: list[MergedBar] | None = None,
 ) -> list[Stroke]:
-    """Construct alternating Chan Theory strokes (笔) from fractals."""
+    """Construct alternating Chan Theory strokes (笔) from fractals.
+
+    When `merged_bars` is provided, enforces the Lesson 77 strict extreme rule:
+    a down-stroke cannot end at a bottom fractal if an intermediate merged bar
+    between the start top and candidate bottom traded strictly lower (and
+    symmetrically for an up-stroke and its start bottom -> candidate top span).
+    """
     if len(fractals) < 2:
         return []
 
@@ -184,8 +191,22 @@ def build_strokes(
             continue
 
         if last.kind == "bottom" and f.kind == "top" and f.high > last.high and f.low > last.low:
+            if merged_bars is not None:
+                span_max = max(
+                    merged_bars[i].high
+                    for i in range(last.merged_index, f.merged_index + 1)
+                )
+                if merged_bars[f.merged_index].high < span_max:
+                    continue
             pivots.append(f)
         elif last.kind == "top" and f.kind == "bottom" and f.low < last.low and f.high < last.high:
+            if merged_bars is not None:
+                span_min = min(
+                    merged_bars[i].low
+                    for i in range(last.merged_index, f.merged_index + 1)
+                )
+                if merged_bars[f.merged_index].low > span_min:
+                    continue
             pivots.append(f)
 
     strokes: list[Stroke] = []
@@ -969,7 +990,7 @@ def analyze_chan_structure(
 
     merged = merge_klines(df)
     fractals = detect_fractals(merged)
-    strokes = build_strokes(fractals, macd_hist)
+    strokes = build_strokes(fractals, macd_hist, merged_bars=merged)
     zhongshus = detect_zhongshus(
         strokes,
         overlap_tolerance_pct=overlap_tolerance_pct,
