@@ -1095,8 +1095,24 @@ export default function MultiPaneChart({
         refs.vp.setVisibleRange(range.from, range.to);
       }
     } else {
-      // Fresh load (new symbol/timeframe or refresh): fit all content.
-      refs.chart.timeScale().fitContent();
+      // Fresh load (new symbol/timeframe or refresh): frame a readable recent
+      // window while keeping all 400+ loaded bars in memory for instant scroll-left.
+      const defaultBarsByTf: Record<Timeframe, number> = {
+        "1Month": 120, // ~10 years
+        "1Week": 156,  // ~3 years
+        "1Day": 180,   // ~8.5 months
+        "2Hour": 160,  // ~2 months
+        "1Hour": 160,  // ~1 month
+      };
+      const windowBars = defaultBarsByTf[timeframe] ?? 180;
+      if (candleData.length > windowBars) {
+        refs.chart.timeScale().setVisibleLogicalRange({
+          from: candleData.length - windowBars,
+          to: candleData.length + 5,
+        });
+      } else {
+        refs.chart.timeScale().fitContent();
+      }
       const range = refs.chart.timeScale().getVisibleLogicalRange();
       if (range) {
         refs.vp.setVisibleRange(range.from, range.to);
