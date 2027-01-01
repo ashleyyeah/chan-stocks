@@ -933,6 +933,70 @@ def test_lesson_20_expand_l2_zhongshus_pairwise_and_strict() -> None:
     assert len(unmerged) == 2
 
 
+def test_expand_l2_merges_core_overlapping_l1_and_9stroke_l2() -> None:
+    """Chunk 23 (^SPX Daily ZS 230 + ZS 231): an unmerged L1 box and a following
+    9-stroke-upgraded L2 box whose CORES [ZD, ZG] strictly overlap merge into one
+    unified [L2] box. The merged slot (2 sources) never chains a third box, and
+    boxes whose cores do NOT overlap never merge on outer [DD, GG] alone."""
+    from chan_stocks.chan.engine import expand_l2_zhongshus
+
+    # Real ^SPX Daily boxes: L1 325 (4 strokes) then L1 326 (9-stroke cap upgrade).
+    zs_l1 = Zhongshu(
+        index=0, start_timestamp="2025-11-07", end_timestamp="2025-12-17",
+        start_stroke_index=2223, end_stroke_index=2226,
+        zd=6631.4399, zg=6869.9102, dd=6521.9199, gg=6903.46, stroke_count=4, level=1,
+    )
+    zs_9stroke = Zhongshu(
+        index=1, start_timestamp="2025-12-26", end_timestamp="2026-03-30",
+        start_stroke_index=2228, end_stroke_index=2236,
+        zd=6824.3101, zg=6945.77, dd=6316.9102, gg=7002.2798, stroke_count=9,
+        level=2, upgraded=True,
+    )
+    # Core overlap: 6824.3101 < 6869.9102 (prev ZG) and 6945.77 > 6631.4399 (prev ZD).
+    merged, idx_map = expand_l2_zhongshus([zs_l1, zs_9stroke])
+    assert len(merged) == 1
+    box = merged[0]
+    assert box.level == 2 and box.upgraded is True
+    assert box.start_timestamp == "2025-11-07" and box.end_timestamp == "2026-03-30"
+    # zd = max(DDs) = 6521.9199, zg = min(GGs) = 6903.46, dd/gg = outer extremes.
+    assert box.zd == 6521.9199 and box.zg == 6903.46
+    assert box.dd == 6316.9102 and box.gg == 7002.2798
+    assert box.stroke_count == 2236 - 2223 + 1
+    # Merged slot carries BOTH original boxes -> len(slot_sources[-1]) == 2.
+    assert idx_map == {0: 0, 1: 0}
+
+    # A third L1 box whose core DOES overlap the merged [L2] must still NOT chain
+    # into the already-merged slot (len(slot_sources[-1]) == 2 guard).
+    zs_third = Zhongshu(
+        index=2, start_timestamp="2026-04-06", end_timestamp="2026-05-15",
+        start_stroke_index=2238, end_stroke_index=2241,
+        zd=6850.0, zg=7050.0, dd=6700.0, gg=7150.0, stroke_count=4, level=1,
+    )
+    merged3, idx_map3 = expand_l2_zhongshus([zs_l1, zs_9stroke, zs_third])
+    assert len(merged3) == 2
+    assert merged3[0].level == 2 and merged3[1].level == 1
+    assert idx_map3 == {0: 0, 1: 0, 2: 1}
+
+    # Reverse order: 9-stroke L2 first, then unmerged L1 with overlapping core.
+    merged_rev, idx_rev = expand_l2_zhongshus([zs_9stroke, zs_l1])
+    assert len(merged_rev) == 1 and merged_rev[0].level == 2
+    assert idx_rev == {0: 0, 1: 0}
+
+    # No core overlap -> outer [DD, GG] envelope overlap alone must NOT merge when
+    # one box is already a 9-stroke L2 (tested in both orders). Envelopes here DO
+    # overlap (6850 < 6903.46 and 7200 > 6521.92) but cores do not (7000 > 6869.91).
+    zs_far_l2 = Zhongshu(
+        index=0, start_timestamp="2026-06-01", end_timestamp="2026-08-01",
+        start_stroke_index=0, end_stroke_index=8,
+        zd=7000.0, zg=7100.0, dd=6850.0, gg=7200.0, stroke_count=9,
+        level=2, upgraded=True,
+    )
+    no_core_l2_first, _ = expand_l2_zhongshus([zs_far_l2, zs_l1])
+    assert len(no_core_l2_first) == 2
+    no_core_l1_first, _ = expand_l2_zhongshus([zs_l1, zs_far_l2])
+    assert len(no_core_l1_first) == 2
+
+
 def test_lesson_17_29_downside_trend_state_requires_confirmation() -> None:
     """Dipping into [DD, ZD] without sell_3 or descending boxes stays chop;
     breaking below DD or having an active sell_3 flips to downtrend."""

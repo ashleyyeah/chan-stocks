@@ -722,18 +722,27 @@ def _resolve_zhongshu_exit(
 def expand_l2_zhongshus(
     zhongshus: list[Zhongshu],
 ) -> tuple[list[Zhongshu], dict[int, int]]:
-    """Pairwise Lesson 20 Zhongshu Expansion (中枢扩展) for consecutive Level-1 boxes.
+    """Pairwise Lesson 20 Zhongshu Expansion (中枢扩展) for consecutive boxes.
 
-    When two consecutive Level-1 Zhongshus have strictly overlapping outer
-    fluctuation envelopes (`curr.dd < prev.gg` and `curr.gg > prev.dd`), they
-    expand into a single Level-2 Zhongshu (`level=2, upgraded=True`) with:
+    Two merge triggers unify consecutive boxes into a single Level-2 Zhongshu
+    (`level=2, upgraded=True`) with:
       - `zd = max(prev.dd, curr.dd)`
       - `zg = min(prev.gg, curr.gg)`  (strictly `zg > zd`)
       - `dd = min(prev.dd, curr.dd)`
       - `gg = max(prev.gg, curr.gg)`
 
-    Pairwise same-level L1 only: an already-upgraded `[L2]` box is never
-    chained with a following `[L1]` box, preventing runaway chart collapse.
+    1. Outer envelope overlap: two consecutive Level-1 Zhongshus whose outer
+       fluctuation envelopes strictly overlap (`curr.dd < prev.gg` and
+       `curr.gg > prev.dd`). Kept strictly pairwise same-level L1 only so an
+       already-upgraded `[L2]` slot never chains with arbitrary outer-wick
+       touches of a following box, preventing runaway chart collapse.
+    2. True CORE overlap: at least one of the two boxes is still an unmerged
+       `level == 1` box (a single-box 九段升级 counts) AND the previous slot is
+       a single original box (`len(slot_sources[-1]) == 1`) AND their cores
+       strictly overlap (`curr.zd < prev.zg` and `curr.zg > prev.zd`). This
+       merges an unmerged L1 with a following 9-stroke L2 (or vice versa) into
+       one unified `[L2]` box, while an already-merged (2+ sources) `[L2]`
+       never chains into a third box.
     Returns `(merged_zhongshus, old_index_to_new_index)`.
     """
     if not zhongshus:
@@ -746,12 +755,24 @@ def expand_l2_zhongshus(
     for zs in zhongshus:
         if merged:
             prev = merged[-1]
-            if (
+            # Outer [DD, GG] envelope expansion: strictly pairwise same-level L1.
+            l1_env_overlaps = (
                 prev.level == 1
                 and zs.level == 1
                 and zs.dd < prev.gg
                 and zs.gg > prev.dd
-            ):
+            )
+            # True CORE [ZD, ZG] overlap: at least one box is an unmerged L1 and
+            # the previous slot is still a single original box, so an unmerged
+            # L1 + 9-stroke L2 (either order) with strictly overlapping cores
+            # unifies — but an already-merged (2+ sources) L2 never chains.
+            core_overlaps = (
+                len(slot_sources[-1]) == 1
+                and (prev.level == 1 or zs.level == 1)
+                and zs.zd < prev.zg
+                and zs.zg > prev.zd
+            )
+            if l1_env_overlaps or core_overlaps:
                 zd_l2 = round(max(prev.dd, zs.dd), 4)
                 zg_l2 = round(min(prev.gg, zs.gg), 4)
                 if zg_l2 > zd_l2:
