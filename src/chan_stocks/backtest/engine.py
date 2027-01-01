@@ -37,6 +37,7 @@ from chan_stocks.chan.engine import (
     _apply_fractal_to_pivots,
     _derive_trend_state,
     _filter_invalidated_tail,
+    _prune_merged_l2_signals,
     _remap_signal_zhongshu_indices,
     expand_l2_zhongshus,
 )
@@ -1009,7 +1010,9 @@ def _build_incremental_bundles(
                 overlap_tolerance_pct=tol,
                 allow_reclaim_buy2=allow_reclaim_buy2,
             )
-            sig_c[sig_key] = _remap_signal_zhongshu_indices(raw_sigs, zs_idx_map)
+            sig_c[sig_key] = _prune_merged_l2_signals(
+                _remap_signal_zhongshu_indices(raw_sigs, zs_idx_map), display_zss, zs_idx_map
+            )
         return _chan_analysis_from_parts(
             timeframe, df, merged_count, fractals, strokes, display_zss, divergences, sig_c[sig_key], developing
         )

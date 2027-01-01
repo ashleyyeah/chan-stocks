@@ -547,6 +547,27 @@ def detect_zhongshus(
     while i <= n - 3:
         s0, s1, s2 = strokes[i], strokes[i + 1], strokes[i + 2]
 
+        # Lesson 17 staircase guard: a pure 1-pullback continuation
+        # (Up -> Dip -> Higher Up or Down -> Bounce -> Lower Down) has only one
+        # counter-swing; `s0` is an entering trend stroke, never a Zhongshu member.
+        is_up_staircase = (
+            s0.direction == "up"
+            and s1.direction == "down"
+            and s2.direction == "up"
+            and s0.low < s1.low
+            and s2.high > s0.high
+        )
+        is_down_staircase = (
+            s0.direction == "down"
+            and s1.direction == "up"
+            and s2.direction == "down"
+            and s0.high > s1.high
+            and s2.low < s0.low
+        )
+        if is_up_staircase or is_down_staircase:
+            i += 1
+            continue
+
         # Textbook entering-impulse rule (进入段 — Lesson 17)
         if i + 3 < n:
             s3 = strokes[i + 3]
@@ -778,6 +799,89 @@ def _remap_signal_zhongshu_indices(
                 continue
         remapped.append(sig)
     return remapped
+
+
+def _prune_merged_l2_signals(
+    signals: list[ChanSignal],
+    zhongshus: list[Zhongshu],
+    zs_index_map: dict[int, int],
+) -> list[ChanSignal]:
+    """Drop stale internal signals stamped inside boxes created by L1->L2 merging.
+
+    When `expand_l2_zhongshus` merges 2+ consecutive L1 sub-boxes into one
+    purple `[L2]` box, the sub-box boundaries vanish but their internal signals
+    remain stamped across the middle of the merged box. New-index slots fed by
+    2+ old boxes (values appearing >= 2 times in `zs_index_map`) identify the
+    merged boxes; single unmerged L1 boxes and 9-stroke single-box upgrades are
+    never touched. For each merged box `z` spanning
+    `[z.start_stroke_index, z.end_stroke_index]`:
+
+    - Rule A: drop `buy_3`/`sell_3` whose stroke lies inside the span AND whose
+      `zhongshu_index == z.index` — an internal retest of a superseded sub-box.
+      A Buy 3 of the *previous* box landing on `z.start_stroke_index` carries a
+      different `zhongshu_index` and is cleanly preserved.
+    - Rule B: among `sell_1`s inside the span, keep only the highest-priced one
+      (ties -> latest stroke) and drop the superseded ones plus their paired
+      `sell_2` (`stroke_index + 2`); symmetrically, among `buy_1`s keep only the
+      lowest-priced one (ties -> latest stroke) and drop the superseded ones
+      plus their paired `buy_2`.
+    """
+    if not signals or not zs_index_map:
+        return signals
+
+    merge_counts: dict[int, int] = {}
+    for new_idx in zs_index_map.values():
+        merge_counts[new_idx] = merge_counts.get(new_idx, 0) + 1
+
+    merged_spans: list[tuple[int, int, int]] = [
+        (zs.index, zs.start_stroke_index, zs.end_stroke_index)
+        for zs in zhongshus
+        if merge_counts.get(zs.index, 0) >= 2
+    ]
+    if not merged_spans:
+        return signals
+
+    dropped_ids: set[int] = set()
+    for z_index, lo, hi in merged_spans:
+        # Rule A: internal Buy 3 / Sell 3 retests of superseded sub-boxes.
+        for s in signals:
+            if (
+                s.signal_type in ("buy_3", "sell_3")
+                and s.zhongshu_index == z_index
+                and lo <= s.stroke_index <= hi
+            ):
+                dropped_ids.add(id(s))
+
+        # Rule B: superseded Sell 1 / Buy 1 divergence pairs inside the span.
+        for kind, partner_kind, keep_max in (
+            ("sell_1", "sell_2", True),
+            ("buy_1", "buy_2", False),
+        ):
+            candidates = [
+                s
+                for s in signals
+                if s.signal_type == kind and lo <= s.stroke_index <= hi
+            ]
+            if len(candidates) < 2:
+                continue
+            if keep_max:
+                keeper = max(candidates, key=lambda s: (s.price, s.stroke_index))
+            else:
+                keeper = min(candidates, key=lambda s: (s.price, -s.stroke_index))
+            for s in candidates:
+                if s is keeper:
+                    continue
+                dropped_ids.add(id(s))
+                for partner in signals:
+                    if (
+                        partner.signal_type == partner_kind
+                        and partner.stroke_index == s.stroke_index + 2
+                    ):
+                        dropped_ids.add(id(partner))
+
+    if not dropped_ids:
+        return signals
+    return [s for s in signals if id(s) not in dropped_ids]
 
 
 def _filter_invalidated_tail(
@@ -1365,6 +1469,7 @@ def analyze_chan_structure(
     )
     zhongshus, zs_index_map = expand_l2_zhongshus(l1_zhongshus)
     signals = _remap_signal_zhongshu_indices(l1_signals, zs_index_map)
+    signals = _prune_merged_l2_signals(signals, zhongshus, zs_index_map)
     developing_stroke = compute_developing_stroke(df, strokes, macd_hist)
     divergences, signals = _filter_invalidated_tail(
         strokes, divergences, signals, developing_stroke

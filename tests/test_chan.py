@@ -83,7 +83,10 @@ def test_zhongshu_divergence_and_signals_on_crafted_strokes() -> None:
     ]
 
     zss = detect_zhongshus(strokes)
-    assert len(zss) == 2
+    # Strokes 5..7 (up 92->99, down 99->95, up 95->103) are a pure Lesson 17
+    # Up -> Dip -> Higher Up continuation (dip low 95 > stroke-1 low 92, higher
+    # high 103 > stroke-1 high 99), not a Zhongshu: only the box on 1..3 remains.
+    assert len(zss) == 1
     assert zss[0].zg == 110.0
     assert zss[0].zd == 101.0
 
@@ -500,7 +503,11 @@ def test_textbook_buy3_zhongshu_expansion() -> None:
     # Zhongshu on strokes 1..3 -> ZD=102, ZG=108. Stroke 4 breaks out to 118, stroke 5 holds 111 (>108) = Buy 3,
     # stroke 7 falls back to 106 (<=108) = symmetric Zhongshu Expansion.
     zss = detect_zhongshus(strokes, overlap_tolerance_pct=0.0, merge_overlapping=False)
-    assert len(zss) == 2
+    # Strokes 5..7 (down 118->111, up 111->115, down 115->106) are a pure Lesson 17
+    # Down -> Bounce -> Lower Down continuation (bounce high 115 < 118, lower low
+    # 106 < 111), not a Zhongshu: only the breakout box on 1..3 remains. The Buy 3
+    # and symmetric Expansion below still fire off that single box.
+    assert len(zss) == 1
     assert zss[0].zd == 102.0 and zss[0].zg == 108.0
 
     sigs = classify_chan_signals(strokes, zss, [], overlap_tolerance_pct=0.0)
@@ -1037,3 +1044,125 @@ def test_l2_mid_range_stays_consolidation_and_exp_anchors_to_candle() -> None:
     exp_sigs = [s for s in sigs if s.signal_type == "zhongshu_expansion"]
     assert len(exp_sigs) == 1
     assert exp_sigs[0].price == 72.0
+
+
+def test_lesson_17_staircase_continuation_is_not_a_zhongshu() -> None:
+    """Lesson 17 staircase guard: a pure 1-pullback continuation (Up -> Dip ->
+    Higher Up or Down -> Bounce -> Lower Down) has only one counter-swing; `s0`
+    is an entering trend stroke, never a Zhongshu member — even when the three
+    strokes overlap mathematically. A real multi-swing consolidation still forms."""
+
+    def _stroke(idx: int, direction: str, start_price: float, end_price: float) -> Stroke:
+        return Stroke(
+            index=idx,
+            direction=direction,  # type: ignore[arg-type]
+            start_timestamp=f"2026-01-{idx * 10 + 1:02d}",
+            end_timestamp=f"2026-01-{idx * 10 + 9:02d}",
+            start_raw_index=idx * 10,
+            end_raw_index=idx * 10 + 8,
+            start_price=start_price,
+            end_price=end_price,
+            high=max(start_price, end_price),
+            low=min(start_price, end_price),
+        )
+
+    # Up staircase: 100->200, dip 200->180 (holds above 100), higher up 180->400.
+    up_staircase = [
+        _stroke(0, "up", 100.0, 200.0),
+        _stroke(1, "down", 200.0, 180.0),
+        _stroke(2, "up", 180.0, 400.0),
+    ]
+    assert detect_zhongshus(up_staircase) == []
+
+    # Down staircase: 400->200, bounce 200->230 (rejected below 400), lower down 230->100.
+    down_staircase = [
+        _stroke(0, "down", 400.0, 200.0),
+        _stroke(1, "up", 200.0, 230.0),
+        _stroke(2, "down", 230.0, 100.0),
+    ]
+    assert detect_zhongshus(down_staircase) == []
+
+    # Real consolidation after an entering up-stroke still forms a box on 1..3:
+    # ZD = max(180, 180, 185) = 185, ZG = min(200, 205, 205) = 200.
+    consolidation = [
+        _stroke(0, "up", 100.0, 200.0),
+        _stroke(1, "down", 200.0, 180.0),
+        _stroke(2, "up", 180.0, 205.0),
+        _stroke(3, "down", 205.0, 185.0),
+    ]
+    zss = detect_zhongshus(consolidation)
+    assert len(zss) == 1
+    assert zss[0].start_stroke_index == 1 and zss[0].end_stroke_index == 3
+    assert zss[0].zd == 185.0 and zss[0].zg == 200.0
+
+
+def test_prune_merged_l2_signals_drops_superseded_subbox_signals() -> None:
+    """Merged [L2] boxes (>= 2 L1 sub-boxes in `zs_index_map`) drop internal
+    Buy 3 / Sell 3 retests of superseded sub-boxes and superseded Sell 1 / Sell 2
+    divergence pairs; the previous unmerged box's signals are untouched."""
+    from chan_stocks.chan.engine import _prune_merged_l2_signals
+
+    # Previous box (index 4): single, never merged -> must NOT be pruned.
+    prev_box = Zhongshu(
+        index=4, start_timestamp="2025-03-03", end_timestamp="2025-05-30",
+        start_stroke_index=2, end_stroke_index=8,
+        zg=6100.0, zd=5900.0, gg=6150.0, dd=5850.0, stroke_count=7, level=1,
+    )
+    # Merged [L2] box (index 5): old sub-boxes 10 and 11 expanded into one box
+    # spanning strokes 10..17 (the ^SPX Daily ZS 258 [L2] pattern).
+    merged_l2 = Zhongshu(
+        index=5, start_timestamp="2025-06-02", end_timestamp="2025-10-06",
+        start_stroke_index=10, end_stroke_index=17,
+        zg=6800.0, zd=6350.0, gg=6900.0, dd=6200.0, stroke_count=8,
+        level=2, upgraded=True,
+    )
+    zs_index_map = {4: 4, 10: 5, 11: 5}
+
+    def _sig(kind: str, stroke: int, price: float, zs_idx: int | None = None) -> ChanSignal:
+        return ChanSignal(
+            signal_type=kind,  # type: ignore[arg-type]
+            label=kind,
+            timestamp=f"2025-{6 + stroke // 30:02d}-{stroke % 28 + 1:02d}",
+            price=price,
+            stroke_index=stroke,
+            zhongshu_index=zs_idx,
+            details="test",
+        )
+
+    signals = [
+        # Buy 3 of the PREVIOUS box (zs=4) landing on the merged box's start
+        # stroke: different zhongshu_index -> cleanly preserved.
+        _sig("buy_3", 10, 6380.0, zs_idx=4),
+        # Internal Buy 3 of a vanished sub-box inside the merged span -> dropped (Rule A).
+        _sig("buy_3", 13, 6500.0, zs_idx=5),
+        # Superseded lower Sell 1 peak + its paired Sell 2 (+2) -> dropped (Rule B).
+        _sig("sell_1", 12, 6600.0),
+        _sig("sell_2", 14, 6580.0),
+        # True-peak Sell 1 + its paired Sell 2 -> preserved.
+        _sig("sell_1", 15, 6900.0),
+        _sig("sell_2", 17, 6850.0),
+        # Envelope expansion inside the span and post-box Sell 3 -> preserved.
+        _sig("zhongshu_expansion", 16, 6400.0, zs_idx=5),
+        _sig("sell_3", 19, 6300.0, zs_idx=5),
+        # Unmerged previous box's own internal Sell 1 pair -> untouched.
+        _sig("sell_1", 5, 6050.0),
+        _sig("sell_2", 7, 6040.0),
+    ]
+
+    pruned = _prune_merged_l2_signals(signals, [prev_box, merged_l2], zs_index_map)
+    kept = {(s.signal_type, s.stroke_index, s.zhongshu_index) for s in pruned}
+
+    assert ("buy_3", 10, 4) in kept            # prior-box Buy 3 preserved
+    assert ("buy_3", 13, 5) not in kept        # internal sub-box Buy 3 dropped
+    assert ("sell_1", 12, None) not in kept    # superseded lower peak dropped
+    assert ("sell_2", 14, None) not in kept    # its paired Sell 2 dropped
+    assert ("sell_1", 15, None) in kept        # true-peak Sell 1 preserved
+    assert ("sell_2", 17, None) in kept        # its Sell 2 preserved
+    assert ("zhongshu_expansion", 16, 5) in kept
+    assert ("sell_3", 19, 5) in kept           # post-box Sell 3 preserved
+    assert ("sell_1", 5, None) in kept         # unmerged box untouched
+    assert ("sell_2", 7, None) in kept
+    assert len(pruned) == 7
+
+    # No merged boxes in the map -> signals returned unchanged.
+    assert _prune_merged_l2_signals(signals, [prev_box], {4: 4}) == signals
