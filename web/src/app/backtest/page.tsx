@@ -107,10 +107,10 @@ const WINDOW_PRESETS: { key: string; label: string; years: number | null }[] = [
   { key: "Max", label: "Max", years: null },
 ];
 
-function toIsoDate(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
+function toIsoDateUtc(d: Date): string {
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 
@@ -118,10 +118,11 @@ function toIsoDate(d: Date): string {
  *  `null` years means "Max" → no start bound (""). */
 function presetStartDate(years: number | null, refDate?: string | null): string {
   if (years == null) return "";
-  const ref = refDate ? new Date(`${refDate}T00:00:00`) : new Date();
-  const d = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
-  d.setFullYear(d.getFullYear() - years);
-  return toIsoDate(d);
+  const ref = refDate ? new Date(`${refDate}T00:00:00Z`) : new Date();
+  const d = new Date(
+    Date.UTC(ref.getUTCFullYear() - years, ref.getUTCMonth(), ref.getUTCDate()),
+  );
+  return toIsoDateUtc(d);
 }
 
 export default function BacktestPage() {
@@ -141,10 +142,10 @@ export default function BacktestPage() {
   const [contributionFreq, setContributionFreq] = useState<ContributionFreqKey>("biweekly");
 
   // ---------- dynamic window (Day 0) ----------
-  // Default "5Y" preset so the first SPY run starts ~5 years ago, not at the
-  // oldest cached bar. "custom" when From/To are edited manually.
+  // Default "5Y" preset; `startDate` starts empty during SSR and is seeded on
+  // mount so server (UTC) and client (local TZ) never produce a hydration diff.
   const [windowPreset, setWindowPreset] = useState<string>("5Y");
-  const [startDate, setStartDate] = useState<string>(() => presetStartDate(5));
+  const [startDate, setStartDate] = useState<string>("");
   const [endDate, setEndDate] = useState<string>("");
 
   // ---------- report state ----------
@@ -166,7 +167,7 @@ export default function BacktestPage() {
     symbol: "SPY",
     step: 5,
     sgovYield: 0.04,
-    startDate: presetStartDate(5),
+    startDate: "",
     endDate: "",
     dca: null,
   });
@@ -263,12 +264,15 @@ export default function BacktestPage() {
     [mode, startCapital, contributionAmount, contributionFreq],
   );
 
-  // Initial mount: auto-run SPY with the default parameters (5Y window).
+  // Initial mount: seed the 5Y start date client-side (hydration-safe) and
+  // auto-run SPY with the default parameters.
   const bootedRef = useRef(false);
   useEffect(() => {
     if (bootedRef.current) return;
     bootedRef.current = true;
-    void runBacktest("SPY", 5, 0.04, presetStartDate(5), "");
+    const initialStart = presetStartDate(5);
+    setStartDate(initialStart);
+    void runBacktest("SPY", 5, 0.04, initialStart, "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runBacktest]);
 
