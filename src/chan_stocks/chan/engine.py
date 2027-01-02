@@ -721,6 +721,7 @@ def _resolve_zhongshu_exit(
 
 def expand_l2_zhongshus(
     zhongshus: list[Zhongshu],
+    min_env_overlap_ratio: float = 0.15,
 ) -> tuple[list[Zhongshu], dict[int, int]]:
     """Pairwise Lesson 20 Zhongshu Expansion (中枢扩展) for consecutive boxes.
 
@@ -733,16 +734,25 @@ def expand_l2_zhongshus(
 
     1. Outer envelope overlap: two consecutive Level-1 Zhongshus whose outer
        fluctuation envelopes strictly overlap (`curr.dd < prev.gg` and
-       `curr.gg > prev.dd`). Kept strictly pairwise same-level L1 only so an
-       already-upgraded `[L2]` slot never chains with arbitrary outer-wick
-       touches of a following box, preventing runaway chart collapse.
+       `curr.gg > prev.dd`) AND whose overlap is meaningful relative to the
+       thinner envelope:
+       `overlap_h = min(prev.gg, curr.gg) - max(prev.dd, curr.dd)` must be
+       positive and `overlap_h / min_env_h >= min_env_overlap_ratio` where
+       `min_env_h = min(prev.gg - prev.dd, curr.gg - curr.dd)`. The ratio guard
+       prevents 1-day wick grazes (e.g. GOOGL Daily L1 67/L1 68's $4.19 sliver,
+       8.9% of the thinner envelope) from fusing two distinct price tiers into
+       one giant box with a paper-thin core. Kept strictly pairwise same-level
+       L1 only so an already-upgraded `[L2]` slot never chains with arbitrary
+       outer-wick touches of a following box, preventing runaway chart collapse.
     2. True CORE overlap: at least one of the two boxes is still an unmerged
        `level == 1` box (a single-box 九段升级 counts) AND the previous slot is
        a single original box (`len(slot_sources[-1]) == 1`) AND their cores
        strictly overlap (`curr.zd < prev.zg` and `curr.zg > prev.zd`). This
        merges an unmerged L1 with a following 9-stroke L2 (or vice versa) into
        one unified `[L2]` box, while an already-merged (2+ sources) `[L2]`
-       never chains into a third box.
+       never chains into a third box. Core overlap ALWAYS merges regardless of
+       `min_env_overlap_ratio` — strictly overlapping cores are physically the
+       same consolidation zone.
     Returns `(merged_zhongshus, old_index_to_new_index)`.
     """
     if not zhongshus:
@@ -755,12 +765,16 @@ def expand_l2_zhongshus(
     for zs in zhongshus:
         if merged:
             prev = merged[-1]
-            # Outer [DD, GG] envelope expansion: strictly pairwise same-level L1.
+            # Outer [DD, GG] envelope expansion: strictly pairwise same-level L1
+            # with a meaningful overlap ratio (rejects shallow wick grazes).
+            env_overlap_h = min(prev.gg, zs.gg) - max(prev.dd, zs.dd)
+            min_env_h = min(prev.gg - prev.dd, zs.gg - zs.dd)
             l1_env_overlaps = (
                 prev.level == 1
                 and zs.level == 1
-                and zs.dd < prev.gg
-                and zs.gg > prev.dd
+                and env_overlap_h > 0
+                and min_env_h > 0
+                and (env_overlap_h / min_env_h) >= min_env_overlap_ratio
             )
             # True CORE [ZD, ZG] overlap: at least one box is an unmerged L1 and
             # the previous slot is still a single original box, so an unmerged
@@ -1169,12 +1183,18 @@ def classify_chan_signals(
     divergences: list[DivergenceSignal],
     overlap_tolerance_pct: float = 0.0,
     allow_reclaim_buy2: bool = False,
+    min_env_overlap_ratio: float = 0.15,
 ) -> list[ChanSignal]:
     """Classify Chan Theory Buy/Sell 1-3 signals and Zhongshu Expansion.
 
     With `allow_reclaim_buy2=True`, a V-bottom recovery that breaks below a
     Zhongshu ZD, reclaims back above it, and holds a higher-low pullback also
     emits a secondary Buy 2 (二买 · Reclaim Higher-Low).
+
+    The envelope-overlap Expansion signal requires the same meaningful overlap
+    ratio as `expand_l2_zhongshus` (`overlap_h / min_env_h >=
+    min_env_overlap_ratio`) so a tiny 1-day wick graze never stamps a stray
+    `Exp` pill on two boxes that did not merge.
     """
     signals: list[ChanSignal] = []
 
@@ -1388,7 +1408,13 @@ def classify_chan_signals(
 
     # 3. Consecutive-Zhongshu [DD, GG] strict envelope-overlap Expansion (Lesson 20)
     for prev_zs, curr_zs in zip(zhongshus, zhongshus[1:]):
-        if curr_zs.dd < prev_zs.gg and curr_zs.gg > prev_zs.dd:
+        overlap_h = min(prev_zs.gg, curr_zs.gg) - max(prev_zs.dd, curr_zs.dd)
+        min_env_h = min(prev_zs.gg - prev_zs.dd, curr_zs.gg - curr_zs.dd)
+        if (
+            overlap_h > 0
+            and min_env_h > 0
+            and (overlap_h / min_env_h) >= min_env_overlap_ratio
+        ):
             key = ("zhongshu_expansion", curr_zs.end_stroke_index)
             if key not in emitted_signals:
                 emitted_signals.add(key)

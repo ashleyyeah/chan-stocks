@@ -997,6 +997,69 @@ def test_expand_l2_merges_core_overlapping_l1_and_9stroke_l2() -> None:
     assert len(no_core_l1_first) == 2
 
 
+def test_expand_l2_rejects_shallow_wick_graze_overlap() -> None:
+    """Chunk 24: a shallow outer-envelope overlap (< 15% of the thinner
+    envelope) is a 1-day wick graze, not a true consolidation unification.
+    GOOGL Daily L1 67 (271.56..318.65) and L1 68 (314.46..383.94) only share
+    a $4.19 sliver (8.9% < 15%) -> they stay two distinct boxes, and no stray
+    zhongshu_expansion pill is emitted. A meaningful overlap (>= 15%) still
+    merges into one [L2] box and emits the expansion signal."""
+    from chan_stocks.chan.engine import expand_l2_zhongshus
+
+    # GOOGL Daily L1 67: envelope 271.56..318.65 (h=47.09).
+    zs_67 = Zhongshu(
+        index=0, start_timestamp="2025-01-06", end_timestamp="2025-04-02",
+        start_stroke_index=2, end_stroke_index=4,
+        zd=290.0, zg=310.0, dd=271.56, gg=318.65, stroke_count=3, level=1,
+    )
+    # GOOGL Daily L1 68: envelope 314.46..383.94 (h=69.48); disjoint cores.
+    zs_68 = Zhongshu(
+        index=1, start_timestamp="2025-05-12", end_timestamp="2025-09-15",
+        start_stroke_index=6, end_stroke_index=8,
+        zd=320.0, zg=370.0, dd=314.46, gg=383.94, stroke_count=3, level=1,
+    )
+
+    # Shallow graze: overlap_h = 318.65 - 314.46 = 4.19;
+    # 4.19 / 47.09 = 8.9% < 15% -> stays cleanly separated as two distinct boxes.
+    merged, idx_map = expand_l2_zhongshus([zs_67, zs_68])
+    assert len(merged) == 2
+    assert merged[0].level == 1 and merged[0].index == 0
+    assert merged[1].level == 1 and merged[1].index == 1
+    assert idx_map == {0: 0, 1: 1}
+
+    # No spurious zhongshu_expansion between the unmerged shallow-graze boxes.
+    strokes = [
+        Stroke(
+            index=i, direction="up" if i % 2 == 0 else "down",
+            start_timestamp=f"2025-{1 + i // 4:02d}-01", end_timestamp=f"2025-{1 + i // 4:02d}-15",
+            start_raw_index=i * 5, end_raw_index=i * 5 + 4,
+            start_price=300.0 + i, end_price=305.0 + i,
+            high=305.0 + i, low=300.0 + i,
+        )
+        for i in range(9)
+    ]
+    sigs = classify_chan_signals(strokes, [zs_67, zs_68], [])
+    assert not any(s.signal_type == "zhongshu_expansion" for s in sigs)
+
+    # Meaningful overlap: L1 68 with DD=305.0 -> overlap_h = 318.65 - 305.0 = 13.65;
+    # 13.65 / 47.09 = 29% >= 15% -> merges cleanly into 1 [L2] box.
+    zs_68_meaningful = zs_68.model_copy(update={"dd": 305.0})
+    merged2, idx_map2 = expand_l2_zhongshus([zs_67, zs_68_meaningful])
+    assert len(merged2) == 1
+    box = merged2[0]
+    assert box.level == 2 and box.upgraded is True
+    # zd = max(DDs) = 305.0, zg = min(GGs) = 318.65, outer extremes kept.
+    assert box.zd == 305.0 and box.zg == 318.65
+    assert box.dd == 271.56 and box.gg == 383.94
+    assert idx_map2 == {0: 0, 1: 0}
+
+    # Meaningful overlap DOES emit a zhongshu_expansion signal.
+    sigs2 = classify_chan_signals(strokes, [zs_67, zs_68_meaningful], [])
+    exp_sigs = [s for s in sigs2 if s.signal_type == "zhongshu_expansion"]
+    assert len(exp_sigs) == 1
+    assert exp_sigs[0].zhongshu_index == 1
+
+
 def test_lesson_17_29_downside_trend_state_requires_confirmation() -> None:
     """Dipping into [DD, ZD] without sell_3 or descending boxes stays chop;
     breaking below DD or having an active sell_3 flips to downtrend."""
